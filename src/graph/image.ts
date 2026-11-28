@@ -1,3 +1,4 @@
+import { nodeColors, statusLabel, hierarchyDepths } from './appearance.ts'
 import { exportBranch } from './formats.ts'
 import { layoutGraph } from './layout.ts'
 import type { Graph } from './model.ts'
@@ -48,17 +49,21 @@ export async function renderPng(graph: Graph, root?: string): Promise<Blob> {
   ctx.setLineDash([])
   ctx.font = '600 17px system-ui, sans-serif'
   ctx.textBaseline = 'middle'
+  const depths = hierarchyDepths(graph)
   for (const node of layout) {
+    const item = source.items[source.nodes[node.id].itemId]
+    const colors = nodeColors(item, depths.get(node.id) ?? node.depth)
     const { x, y } = node.position
     ctx.beginPath()
     ctx.roundRect(x, y, node.width, node.height, 13)
-    ctx.fillStyle = node.depth === 0 ? '#6c4cbd' : '#ffffff'
+    ctx.fillStyle = colors.background
     ctx.fill()
     ctx.strokeStyle = '#d4c9e9'
     ctx.lineWidth = 1
     ctx.stroke()
-    ctx.fillStyle = node.depth === 0 ? '#ffffff' : '#272239'
-    const lines = source.items[source.nodes[node.id].itemId].title.split(/\r\n?|\n/)
+    ctx.fillStyle = colors.color
+    const prefix = [item.icon, statusLabel(item)].filter(Boolean).join(' ')
+    const lines = ((prefix ? prefix + ' ' : '') + item.title).split(/\r\n?|\n/)
     const firstLine = y + node.height / 2 - (lines.length - 1) * 10
     lines.forEach((line, index) => ctx.fillText(line, x + 16, firstLine + index * 20, node.width - 32))
   }
