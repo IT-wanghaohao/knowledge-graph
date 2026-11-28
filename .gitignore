@@ -4,6 +4,8 @@
 /.npm-cache/
 /.local-test/
 /coverage/
+/test-results/
+/playwright-report/
 *.tsbuildinfo
 *.log
 

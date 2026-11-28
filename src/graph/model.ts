@@ -5,6 +5,10 @@ export interface Item {
   note: string
   url: string
   tags: string[]
+  background?: string
+  textColor?: string
+  icon?: string
+  status?: 'todo' | 'doing' | 'done' | 'warning' | 'urgent'
   link?: { graphId: string; nodeId: string }
 }
 

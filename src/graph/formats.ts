@@ -2,6 +2,7 @@ import { branchOf } from './edit.ts'
 import { layoutGraph } from './layout.ts'
 import { createGraph, indexChildren, normalizeHierarchy } from './model.ts'
 import type { Graph, Item, Placement, Relation } from './model.ts'
+import { nodeIcons, statuses } from './appearance.ts'
 
 export function exportJson(graph: Graph, nodeId?: string): string {
   return JSON.stringify(nodeId ? exportBranch(graph, nodeId) : graph, null, 2)
@@ -59,6 +60,22 @@ function readItem(value: Record<string, unknown>): Item {
     id: identifier(value.id), title: string(value.title), note: string(value.note),
     url: string(value.url), tags: value.tags.map(string),
   } as Item
+  // Optional appearance fields preserve compatibility with older exported documents.
+  for (const field of ['background', 'textColor'] as const) {
+    if (value[field] !== undefined) {
+      const color = string(value[field])
+      if (!/^#[0-9a-f]{6}$/i.test(color)) throw new Error('节点颜色格式不正确')
+      item[field] = color
+    }
+  }
+  if (value.icon !== undefined) {
+    if (!nodeIcons.includes(string(value.icon))) throw new Error('节点图标不支持')
+    item.icon = string(value.icon)
+  }
+  if (value.status !== undefined) {
+    if (!Object.hasOwn(statuses, string(value.status))) throw new Error('节点状态不支持')
+    item.status = value.status as Item['status']
+  }
   if (value.link !== undefined) {
     const link = record(value.link)
     item.link = { graphId: identifier(link.graphId), nodeId: identifier(link.nodeId) }

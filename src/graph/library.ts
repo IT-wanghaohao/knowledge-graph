@@ -12,8 +12,11 @@ const key = 'knowledge-graph:library:v1'
 /** Keep a small index in localStorage. Graph contents live in IndexedDB. */
 export function loadLibrary(): LibraryEntry[] {
   const data: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
-  return Array.isArray(data) ? data.filter((entry): entry is LibraryEntry =>
-    entry && typeof entry.id === 'string' && typeof entry.title === 'string' && typeof entry.openedAt === 'number') : []
+  if (!Array.isArray(data) || data.some((entry) => !entry || typeof entry.id !== 'string' ||
+    !entry.id || typeof entry.title !== 'string' || !Number.isFinite(entry.openedAt))) {
+    throw new Error('图谱索引损坏，请修复索引')
+  }
+  return data
 }
 
 export function saveLibrary(entries: LibraryEntry[]): void {

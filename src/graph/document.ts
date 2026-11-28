@@ -1,4 +1,5 @@
-import { IndexeddbPersistence } from 'y-indexeddb'
+import { DocumentStorage } from './storage.ts'
+import type { SaveState } from './storage.ts'
 import * as Y from 'yjs'
 import { createGraph, normalizeHierarchy } from './model.ts'
 import type { Graph, Item, Placement, Relation } from './model.ts'
@@ -54,7 +55,9 @@ export class GraphDocument {
     trackedOrigins: new Set([localEdit]),
     captureTimeout: 0,
   })
-  private persistence?: IndexeddbPersistence
+  private persistence?: DocumentStorage
+  saveState: SaveState = 'saved'
+  onSaveState?: (state: SaveState) => void
   readonly id: string
 
   constructor(id: string) {
@@ -62,9 +65,16 @@ export class GraphDocument {
   }
 
   async open(): Promise<void> {
-    if (!this.persistence) this.persistence = new IndexeddbPersistence('knowledge-graph:' + this.id, this.ydoc)
-    await this.persistence.whenSynced
+    if (this.persistence) return
+    this.persistence = new DocumentStorage(this.ydoc, (state) => {
+      this.saveState = state
+      this.onSaveState?.(state)
+    })
+    await this.persistence.open('knowledge-graph:' + this.id)
   }
+
+  /** Wait for durable storage before switching documents or completing a restore. */
+  async flush(): Promise<void> { await this.persistence?.flush() }
 
   read(): Graph {
     const graph = createGraph(this.meta.get('title'), this.id)
@@ -119,6 +129,7 @@ export class GraphDocument {
   }
 
   destroy(): void {
+    this.persistence?.close()
     this.ydoc.destroy()
   }
 }
