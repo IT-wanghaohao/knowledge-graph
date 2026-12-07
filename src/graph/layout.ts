@@ -18,10 +18,11 @@ export interface PositionedNode {
   position: { x: number; y: number }
 }
 
-function cardSize(title: string): { width: number; height: number } {
+function cardSize(title: string, adornments = 0): { width: number; height: number } {
   // Size the card by its widest line and reserve a row even for blank lines.
+  const gutter = titleGutter + adornments * 25
   const lines = title.split(/\r\n?|\n/)
-  const maxTextWidth = maximumWidth - titleGutter
+  const maxTextWidth = maximumWidth - gutter
   let widest = 0
   let rows = 0
   for (const line of lines) {
@@ -32,7 +33,7 @@ function cardSize(title: string): { width: number; height: number } {
   }
   if (lines.length === 1) rows = Math.min(rows, 2)
   return {
-    width: Math.min(maximumWidth, Math.max(minimumWidth, widest + titleGutter)),
+    width: Math.min(maximumWidth, Math.max(minimumWidth, widest + gutter)),
     height: compactHeight + (rows - 1) * titleLineHeight,
   }
 }
@@ -48,7 +49,8 @@ export function layoutGraph(graph: Graph, folded: ReadonlySet<string>, focus?: s
 
   while (pending.length) {
     const { node, depth } = pending.pop()!
-    const size = cardSize(graph.items[node.itemId].title)
+    const item = graph.items[node.itemId]
+    const size = cardSize(item.title, Number(Boolean(item.icon)) + Number(Boolean(item.status)))
     ordered.push({ id: node.id, parentId: node.parentId, depth, ...size, position: { x: 0, y: 0 } })
     widths[depth] = Math.max(widths[depth] ?? 0, size.width)
     const visible = folded.has(node.id) ? [] : (children.get(node.id) ?? [])

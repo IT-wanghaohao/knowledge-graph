@@ -1,21 +1,30 @@
 <script setup lang="ts">
-import { computed, nextTick, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { Background, BaseEdge, Handle, MiniMap, Position, VueFlow, getBezierPath, setupVueFlow } from '@xyflow/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { Background, BaseEdge, Handle, Position, VueFlow, getBezierPath, getNodesBounds, setupVueFlow } from '@xyflow/vue'
 import type { Edge, Node, NodeChangeset, NodeDragEvent, NodeMouseEvent, XYPosition } from '@xyflow/vue'
 import { ChevronDown, ChevronRight, LocateFixed, Minus, Plus, X } from '@lucide/vue'
 import { canInsertOnEdge, canMove } from '../graph/edit.ts'
 import { layoutGraph } from '../graph/layout.ts'
+import type { CanvasPreferences } from '../composables/usePreferences.ts'
+import { nodeColors, hierarchyDepths } from '../graph/appearance.ts'
+import type { Item } from '../graph/model.ts'
 import type { Graph } from '../graph/model.ts'
+import NodeStatus from './NodeStatus.vue'
+import CanvasOverview from './CanvasOverview.vue'
+import { viewportElements } from '../graph/viewport.ts'
+import { selectionRoots } from '../graph/knowledge.ts'
 import { subtreeIds } from '../graph/model.ts'
 
 export type Drop =
   | { kind: 'child' | 'insert' | 'invalid' | 'before' | 'after'; id: string }
   | { kind: 'free'; from: XYPosition; position: XYPosition }
 
-type Card = Node<{ title: string; tone: number; depth: number; count: number; folded: boolean }, 'card'>
+type Card = Node<{ item: Item; colors: { background: string; color: string }; title: string; tone: number; depth: number; count: number; folded: boolean }, 'card'>
 const props = defineProps<{
+  preferences: CanvasPreferences
   graph: Graph
   selected: string | null
+  selection: ReadonlySet<string>
   folded: ReadonlySet<string>
   focus: string | null
   highlighted: ReadonlySet<string>
@@ -23,7 +32,10 @@ const props = defineProps<{
   descendantCounts: ReadonlyMap<string, number>
 }>()
 const emit = defineEmits<{
-  select: [id: string | null]
+  status: [id: string, status: NonNullable<Item['status']>]
+  select: [id: string | null, additive?: boolean]
+  'select-many': [ids: string[]]
+  'move-many': [moves: { id: string; from: XYPosition; position: XYPosition }[]]
   rename: [id: string, title: string]
   context: [id: string, event: MouseEvent]
   fold: [id: string]
@@ -44,7 +56,7 @@ const titleDraft = ref('')
 let titleInput: HTMLTextAreaElement | undefined
 let animation = 0
 let cancelled = false
-let origin: DOMRect | undefined
+let groupRoots = new Map<string, XYPosition>()
 let dragStart: { from: XYPosition; ids: Set<string>; descendants: Map<string, XYPosition> } | undefined
 
 function applyNodeChanges(changes: NodeChangeset<Card>): void {
@@ -63,6 +75,7 @@ function applyNodeChanges(changes: NodeChangeset<Card>): void {
 }
 
 const layout = computed(() => layoutGraph(props.graph, props.folded, props.focus ?? undefined))
+const depths = computed(() => hierarchyDepths(props.graph))
 const targetNodes = computed<Card[]>(() => {
   const tones = new Map<string, number>()
   let branch = 0
@@ -74,7 +87,13 @@ const targetNodes = computed<Card[]>(() => {
       id: entry.id, type: 'card', position: entry.position, selectable: false,
       // Vue Flow can show the editor on its first render with the known card dimensions.
       width: entry.width, height: entry.height,
+      // Culled endpoints still need handle geometry to draw edges crossing the viewport.
+      handles: [
+        { type: 'target', position: Position.Left, x: -3, y: entry.height / 2 - 3, width: 6, height: 6 },
+        { type: 'source', position: Position.Right, x: entry.width - 3, y: entry.height / 2 - 3, width: 6, height: 6 },
+      ],
       data: {
+        item: props.graph.items[node.itemId], colors: nodeColors(props.graph.items[node.itemId], depths.value.get(entry.id) ?? 0),
         title: props.graph.items[node.itemId].title, tone, depth: entry.depth,
         count: props.descendantCounts.get(entry.id) ?? 0, folded: props.folded.has(entry.id),
       },
@@ -95,8 +114,38 @@ const edges = computed<Edge[]>(() => {
   return [...hierarchy, ...relations]
 })
 
+// Cull before Vue Flow creates reactive store entries; its DOM-only culling is too late for large documents.
+const canvasSize = shallowRef({ width: 1000, height: 700 })
+let resizeObserver: ResizeObserver | undefined
+onMounted(() => {
+  resizeObserver = new ResizeObserver(([entry]) => { canvasSize.value = { width: entry.contentRect.width, height: entry.contentRect.height } })
+  if (canvas.value) resizeObserver.observe(canvas.value)
+})
+onUnmounted(() => resizeObserver?.disconnect())
+const rendered = computed(() => {
+  if (nodes.value.length <= 1000) return { nodes: nodes.value, edges: edges.value }
+  const { x, y, zoom } = flow.viewport.value
+  const margin = 240
+  const result = viewportElements(nodes.value, edges.value, {
+    x: (-x - margin) / zoom, y: (-y - margin) / zoom,
+    width: (canvasSize.value.width + margin * 2) / zoom,
+    height: (canvasSize.value.height + margin * 2) / zoom,
+  })
+  // A dragged card must stay mounted even while auto-pan moves beyond the overscan area.
+  const id = dragging.value ?? editing.value
+  if (id && !result.nodes.some(node => node.id === id)) {
+    const node = nodes.value.find(node => node.id === id)
+    if (node) result.nodes.push(node)
+  }
+  return result
+})
+function fitCanvas(): void {
+  void flow.fitBounds(getNodesBounds(nodes.value), { duration: motionDuration(200) })
+}
+
 function setLayout(next: Card[], animate = true): void {
   cancelAnimationFrame(animation)
+  // Large layouts animate only mounted cards via CSS, never rebuild 10,000 nodes per frame.
   const previous = new Map(nodes.value.map((node) => [node.id, node]))
   const destination = new Map(next.map((node) => [node.id, node]))
   const commit = () => {
@@ -104,7 +153,7 @@ function setLayout(next: Card[], animate = true): void {
     nodes.value = next
   }
   const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches
-  if (!animate || reduced || !previous.size || !canvas.value) {
+  if (!animate || reduced || next.length > 1000 || !previous.size || !canvas.value) {
     commit()
     return
   }
@@ -160,16 +209,16 @@ watch(targetNodes, (next) => {
 function startDrag(event: NodeDragEvent): void {
   cancelAnimationFrame(animation)
   cancelled = false
-  const point = pointer(event.event)
-  origin = point && document.elementsFromPoint(point.x, point.y).find((element) =>
-    element.getAttribute('data-placement') === event.node.id)?.getBoundingClientRect()
   const id = event.node.id
-  const ids = subtreeIds(props.graph, id)
+  const roots = props.selection.has(id) && props.selection.size > 1 ? selectionRoots(props.graph, props.selection) : [id]
+  groupRoots = new Map(targetNodes.value.filter(node => roots.includes(node.id)).map(node => [node.id, { ...node.position }]))
+  const ids = new Set(roots.flatMap(root => [...subtreeIds(props.graph, root)]))
   const descendants = new Map<string, XYPosition>()
-  for (const node of nodes.value) {
+  for (const node of targetNodes.value) {
     if (node.id !== id && ids.has(node.id)) descendants.set(node.id, { ...node.position })
   }
-  dragStart = { from: { ...event.node.position }, ids, descendants }
+  // Use committed positions so the dragged node and its descendants share one origin.
+  dragStart = { from: { ...(targetNodes.value.find(node => node.id === id)?.position ?? event.node.position) }, ids, descendants }
   dragging.value = id
 }
 
@@ -195,6 +244,8 @@ function inspectDrop(event: NodeDragEvent): Drop {
   if (!bounds || point.x < bounds.left || point.x > bounds.right || point.y < bounds.top || point.y > bounds.bottom) {
     return { kind: 'invalid', id }
   }
+  // Group drags and Alt-drags are positional only; structural drops remain explicit.
+  if ((props.selection.has(id) && props.selection.size > 1) || ('altKey' in event.event && event.event.altKey)) return free
   const hits = document.elementsFromPoint(point.x, point.y)
   const card = placementAt(hits)
   if (card && props.graph.nodes[card.dataset.placement!]) {
@@ -228,9 +279,6 @@ function inspectDrop(event: NodeDragEvent): Drop {
     }
     if (edge?.startsWith('relation:')) return { kind: 'invalid', id: edge }
   }
-  if (origin && point.x >= origin.left && point.x <= origin.right && point.y >= origin.top && point.y <= origin.bottom) {
-    return { kind: 'invalid', id }
-  }
   return free
 }
 
@@ -245,15 +293,24 @@ function onDrag(event: NodeDragEvent): void {
 async function stopDrag(event: NodeDragEvent): Promise<void> {
   try {
     if (!cancelled) {
-      emit('drop', event.node.id, inspectDrop(event))
-      // Opening the inspector after the drop keeps the viewport stable mid-drag.
-      emit('select', event.node.id)
+      const target = inspectDrop(event)
+      if (props.selection.has(event.node.id) && props.selection.size > 1) {
+        if (target.kind !== 'invalid' && dragStart) {
+          const dx = event.node.position.x - dragStart.from.x
+          const dy = event.node.position.y - dragStart.from.y
+          emit('move-many', [...groupRoots].map(([id, from]) => ({ id, from, position: { x: from.x + dx, y: from.y + dy } })))
+        }
+      } else {
+        emit('drop', event.node.id, target)
+        // Opening the inspector after the drop keeps the viewport stable mid-drag.
+        emit('select', event.node.id)
+      }
     }
   } finally {
     dragging.value = null
     drop.value = undefined
     cancelled = false
-    origin = undefined
+    groupRoots.clear()
     dragStart = undefined
     await nextTick()
     setLayout(targetNodes.value)
@@ -261,6 +318,7 @@ async function stopDrag(event: NodeDragEvent): Promise<void> {
 }
 
 function cancelDrag(event: KeyboardEvent): void {
+  if (event.key === 'Escape' && marquee.value) cancelMarquee()
   if (event.key === 'Escape' && dragging.value !== null) {
     cancelled = true
     drop.value = undefined
@@ -272,12 +330,72 @@ window.addEventListener('keydown', cancelDrag)
 onUnmounted(() => {
   window.removeEventListener('keydown', cancelDrag)
   cancelAnimationFrame(animation)
+  window.removeEventListener('pointermove', moveMarquee)
+  window.removeEventListener('pointerup', endMarquee)
+  window.removeEventListener('pointercancel', cancelMarquee)
 })
+
+// Shift-drag draws a screen-space marquee without changing the graph or panning.
+const marquee = ref<{ start: XYPosition; end: XYPosition }>()
+let marqueeAdditive = false
+let suppressClickUntil = 0
+const marqueeStyle = computed(() => {
+  const rect = marquee.value
+  if (!rect) return {}
+  return { left: Math.min(rect.start.x, rect.end.x) + 'px', top: Math.min(rect.start.y, rect.end.y) + 'px',
+    width: Math.abs(rect.end.x - rect.start.x) + 'px', height: Math.abs(rect.end.y - rect.start.y) + 'px' }
+})
+function marqueePoint(event: PointerEvent): XYPosition {
+  const bounds = canvas.value!.getBoundingClientRect()
+  return { x: Math.max(0, Math.min(bounds.width, event.clientX - bounds.left)), y: Math.max(0, Math.min(bounds.height, event.clientY - bounds.top)) }
+}
+function startMarquee(event: PointerEvent): void {
+  // A fresh press is intentional; only suppress the click synthesized after a marquee.
+  suppressClickUntil = 0
+  if (!event.shiftKey || event.button !== 0 || (event.target as Element).closest('.nodrag, button, input, textarea')) return
+  event.preventDefault()
+  event.stopPropagation()
+  const point = marqueePoint(event)
+  marqueeAdditive = event.ctrlKey || event.metaKey
+  marquee.value = { start: point, end: point }
+  window.addEventListener('pointermove', moveMarquee)
+  window.addEventListener('pointerup', endMarquee)
+  window.addEventListener('pointercancel', cancelMarquee)
+}
+function moveMarquee(event: PointerEvent): void {
+  if (marquee.value) marquee.value = { ...marquee.value, end: marqueePoint(event) }
+}
+function cancelMarquee(): void {
+  marquee.value = undefined
+  window.removeEventListener('pointermove', moveMarquee)
+  window.removeEventListener('pointerup', endMarquee)
+  window.removeEventListener('pointercancel', cancelMarquee)
+}
+function endMarquee(event: PointerEvent): void {
+  moveMarquee(event)
+  const rect = marquee.value
+  if (!rect) return
+  const { x, y, zoom } = flow.viewport.value
+  const left = Math.min(rect.start.x, rect.end.x), right = Math.max(rect.start.x, rect.end.x)
+  const top = Math.min(rect.start.y, rect.end.y), bottom = Math.max(rect.start.y, rect.end.y)
+  const ids = nodes.value.filter(node => {
+    const nx = node.position.x * zoom + x, ny = node.position.y * zoom + y
+    return nx <= right && nx + (node.width ?? 0) * zoom >= left && ny <= bottom && ny + (node.height ?? 0) * zoom >= top
+  }).map(node => node.id)
+  emit('select-many', [...new Set([...(marqueeAdditive ? props.selection : []), ...ids])])
+  suppressClickUntil = performance.now() + 250
+  cancelMarquee()
+}
 
 const dropMessages = { child: '成为子节点', before: '插到这里', after: '插到这里', insert: '插入这条父子连线', invalid: '无法放置' }
 
+function selectPane(): void {
+  if (performance.now() >= suppressClickUntil) emit('select', null)
+}
+
 function selectNode({ node, event }: NodeMouseEvent): void {
-  emit('select', node.id)
+  if (performance.now() < suppressClickUntil) return
+  emit('select', node.id, 'ctrlKey' in event && (event.ctrlKey || event.metaKey))
   if (event.target instanceof Element) event.target.closest<HTMLElement>('[data-placement]')?.focus({ preventScroll: true })
 }
 
@@ -326,9 +444,22 @@ function titleEnter(event: KeyboardEvent): void {
   finishTitle(true, true)
 }
 
+function motionDuration(duration: number): number {
+  return matchMedia('(prefers-reduced-motion: reduce)').matches ? 0 : duration
+}
+
+function centerAt(point: XYPosition, zoom: number, duration: number): void {
+  const view = flow.viewport.value
+  const dx = point.x * view.zoom + view.x - canvasSize.value.width / 2
+  const dy = point.y * view.zoom + view.y - canvasSize.value.height / 2
+  // Long-distance zoom interpolation would briefly expose thousands of unrelated cards.
+  const distant = Math.hypot(dx, dy) > Math.max(canvasSize.value.width, canvasSize.value.height) * 2
+  void flow.setCenter(point.x, point.y, { zoom, duration: distant ? 0 : motionDuration(duration) })
+}
+
 function centerOn(id: string, { duration = 200, zoom = 1 } = {}): void {
   const node = layout.value.find((entry) => entry.id === id)
-  if (node) void flow.setCenter(node.position.x + node.width / 2, node.position.y + node.height / 2, { zoom, duration })
+  if (node) centerAt({ x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 }, zoom, duration)
 }
 
 async function toggleFold(id: string): Promise<void> {
@@ -341,7 +472,7 @@ async function toggleFold(id: string): Promise<void> {
   const middle = (node.position.y + node.height / 2) * zoom + y
   // Recenter only when the new layout would hide the fold control.
   if (right < 0 || right > canvas.value.clientWidth || middle < 0 || middle > canvas.value.clientHeight) {
-    void flow.setCenter(node.position.x + node.width / 2, node.position.y + node.height / 2, { zoom, duration: 180 })
+    centerAt({ x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 }, zoom, 180)
   }
 }
 
@@ -349,9 +480,10 @@ defineExpose({ centerOn, editTitle, toggleFold })
 </script>
 
 <template>
-  <div ref="canvas" class="canvas-stage" aria-label="图谱画布">
+  <div ref="canvas" :class="{ 'large-graph': nodes.length > 1000, 'branch-dragging': dragging !== null }" class="canvas-stage" @pointerdown.capture="startMarquee" :style="{ backgroundColor: preferences.color, backgroundImage: preferences.image ? `url(${preferences.image})` : undefined }" aria-label="图谱画布">
+    <div v-if="marquee" class="selection-marquee" :style="marqueeStyle" />
     <VueFlow
-      :nodes="nodes" :edges="edges" :min-zoom="0.16" :max-zoom="2.5"
+      :nodes="rendered.nodes" :edges="rendered.edges" :min-zoom="0.16" :max-zoom="2.5"
       :node-drag-threshold="4" :nodes-connectable="false" :delete-key-code="null"
       :only-render-visible-elements="true" :selection-key-code="null"
       :default-viewport="{ x: 88, y: 82, zoom: 0.83 }"
@@ -360,15 +492,15 @@ defineExpose({ centerOn, editTitle, toggleFold })
       @nodes-change="applyNodeChanges"
       @node-drag-start="startDrag" @node-drag="onDrag" @node-drag-stop="stopDrag"
       @edge-click="({ edge }) => edge.id.startsWith('relation:') && emit('relation', edge.id.slice(9))"
-      @pane-click="emit('select', null)"
+      @pane-click="selectPane"
     >
-      <Background :gap="24" :size="1.25" pattern-color="#dcd7e9" bg-color="#f8f7fb" />
+      <Background v-if="preferences.dots" :gap="24" :size="1.25" pattern-color="#b3b6b880" bg-color="transparent" />
       <template #node-card="{ id, data }">
         <div
-          class="map-card" tabindex="-1" :data-placement="id" :data-tone="data.tone"
+          class="map-card" :style="data.colors" tabindex="-1" :data-placement="id" :data-tone="data.tone"
           @dblclick.stop.prevent="editTitle(id)"
           :class="{
-            root: data.depth === 0, leaf: data.depth > 1, selected: selected === id,
+            root: data.depth === 0, leaf: data.depth > 1, selected: selection.has(id),
             matched: highlighted.has(id), 'drop-node': drop?.kind === 'child' && drop.id === id,
             'drop-invalid': drop?.kind === 'invalid' && drop.id === id,
             'drop-before': drop?.kind === 'before' && drop.id === id,
@@ -376,7 +508,9 @@ defineExpose({ centerOn, editTitle, toggleFold })
           }"
         >
           <Handle type="target" :position="Position.Left" />
-          <span v-if="editing !== id" class="node-mark" aria-hidden="true" />
+          <span v-if="editing !== id && data.item.icon" class="node-symbol" aria-hidden="true">{{ data.item.icon }}</span>
+          <span v-else-if="editing !== id && !data.item.status" class="node-mark" aria-hidden="true" />
+          <NodeStatus v-if="editing !== id && data.item.status" :status="data.item.status" @change="emit('status', data.item.id, $event)" />
           <textarea v-if="editing === id" :ref="focusTitleInput" v-model="titleDraft"
             class="node-title-editor nodrag nopan" rows="2" aria-label="编辑节点标题"
             @click.stop @dblclick.stop @keydown.enter.stop="titleEnter"
@@ -408,18 +542,19 @@ defineExpose({ centerOn, editTitle, toggleFold })
             :label="edge.label" :label-x="getBezierPath(edge)[1]" :label-y="getBezierPath(edge)[2]" />
         </g>
       </template>
-      <MiniMap v-if="minimap" pannable zoomable node-color="#a39ad1" />
+
     </VueFlow>
+    <CanvasOverview v-if="minimap" :nodes="nodes" :viewport="flow.viewport.value" :size="canvasSize" @navigate="point => centerAt(point, flow.viewport.value.zoom, 180)" />
     <div v-if="dragging && drop && drop.kind !== 'free'" class="drop-feedback" role="status">
       {{ dropMessages[drop.kind] }}
     </div>
     <div v-else-if="linking" class="drop-feedback" role="status">选择关系的另一个节点</div>
     <button v-if="focus" class="canvas-focus" type="button" @click="emit('clear-focus')"><X :size="15" /> 退出分支聚焦</button>
     <div class="canvas-controls" aria-label="缩放和导航">
-      <button type="button" title="缩小" aria-label="缩小" @click="flow.zoomOut({ duration: 120 })"><Minus :size="16" /></button>
+      <button type="button" title="缩小" aria-label="缩小" @click="flow.zoomOut({ duration: motionDuration(120) })"><Minus :size="16" /></button>
       <span>{{ Math.round(flow.viewport.value.zoom * 100) }}%</span>
-      <button type="button" title="放大" aria-label="放大" @click="flow.zoomIn({ duration: 120 })"><Plus :size="16" /></button>
-      <button type="button" title="适合画布" aria-label="适合画布" @click="flow.fitView({ duration: 200, maxZoom: 1 })"><LocateFixed :size="16" /></button>
+      <button type="button" title="放大" aria-label="放大" @click="flow.zoomIn({ duration: motionDuration(120) })"><Plus :size="16" /></button>
+      <button type="button" title="适合画布" aria-label="适合画布" @click="fitCanvas"><LocateFixed :size="16" /></button>
       <button type="button" title="小地图" aria-label="小地图" :aria-pressed="minimap" @click="minimap = !minimap">▤</button>
     </div>
   </div>

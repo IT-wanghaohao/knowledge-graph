@@ -11,18 +11,20 @@
     "check": "vue-tsc --noEmit",
     "test": "node --test test/*.test.ts",
     "build": "vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@lucide/vue": "^1.76.0",
     "@xyflow/vue": "^2.0.2",
     "vue": "^3.5.27",
-    "y-indexeddb": "^9.0.12",
     "yjs": "^13.6.31"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.1",
     "@types/node": "^24.0.0",
     "@vitejs/plugin-vue": "^6.0.0",
+    "fake-indexeddb": "^6.2.8",
     "typescript": "~5.9.3",
     "vite": "^7.3.0",
     "vite-plugin-pwa": "^2.0.0",

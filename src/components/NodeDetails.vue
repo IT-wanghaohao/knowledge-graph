@@ -1,9 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import { CircleDot, Copy, ExternalLink, Focus, Link2, Unlink, Trash2, X } from '@lucide/vue'
+import type { KnowledgeResult } from '../graph/knowledge.ts'
 import type { Item, Relation } from '../graph/model.ts'
 
 const props = defineProps<{
+  backlinks: KnowledgeResult[]
+  indexLoading: boolean
+  indexError: string
   item: Item
   related: { relation: Relation; title: string; nodeId: string }[]
   aliases: number
@@ -11,6 +15,7 @@ const props = defineProps<{
 }>()
 const emit = defineEmits<{
   change: [id: string, changes: Partial<Omit<Item, 'id'>>]
+  backlink: [result: KnowledgeResult]
   close: []
   focus: []
   duplicate: []
@@ -104,6 +109,14 @@ function safeLink(url: string): string | undefined {
           <button v-if="item.link" class="text-action" type="button" @click="emit('visit-link')">打开链接</button>
           <button v-if="item.link" class="icon-button" type="button" title="移除图谱链接" aria-label="移除图谱链接" @click="emit('change', itemId, { link: undefined })"><Unlink :size="15" /></button>
         </div>
+      </div>
+      <div class="detail-section backlinks">
+        <div class="section-label">反向链接 · {{ backlinks.length }}</div>
+        <small v-if="indexLoading">正在查找引用…</small><small v-else-if="indexError">{{ indexError }}</small>
+        <small v-else-if="!backlinks.length">还没有其他节点引用这里</small>
+        <button v-for="result in backlinks" :key="result.graphId + result.nodeId" type="button" @click="emit('backlink', result)">
+          <strong>{{ result.title }}</strong><small>{{ result.kind === 'alias' ? '内容引用' : '图谱链接' }} · {{ result.graphTitle }}<span v-if="result.path"> / {{ result.path }}</span></small>
+        </button>
       </div>
       <div class="detail-section detail-actions">
         <button class="text-action" type="button" @click="emit('focus')"><Focus :size="15" /> 聚焦分支</button>
