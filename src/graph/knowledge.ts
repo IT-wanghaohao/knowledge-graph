@@ -28,13 +28,30 @@ export function nodeResult(graph: Graph, id: string): KnowledgeResult {
 }
 
 export function searchKnowledge(graphs: Graph[], query: string): KnowledgeResult[] {
+  return searchKnowledgePage(graphs, query, Infinity).results
+}
+
+/** Count all matches, but build ancestor paths only for results the UI can display. */
+export function searchKnowledgePage(graphs: Graph[], query: string, limit = 100): { results: KnowledgeResult[]; total: number } {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
-  if (!words.length) return []
-  return graphs.flatMap(graph => Object.values(graph.nodes).flatMap(node => {
-    const item = graph.items[node.itemId]
-    const text = [item.title, item.note, ...item.tags].join('\n').toLocaleLowerCase()
-    return words.every(word => text.includes(word)) ? [nodeResult(graph, node.id)] : []
-  }))
+  const results: KnowledgeResult[] = []
+  let total = 0
+  if (!words.length) return { results, total }
+  for (const graph of graphs) {
+    // Aliases share content: evaluate each item once while counting every placement.
+    const matches = new Map<string, boolean>()
+    for (const node of Object.values(graph.nodes)) {
+      if (!matches.has(node.itemId)) {
+        const item = graph.items[node.itemId]
+        const text = [item.title, item.note, ...item.tags].join('\n').toLocaleLowerCase()
+        matches.set(node.itemId, words.every(word => text.includes(word)))
+      }
+      if (!matches.get(node.itemId)) continue
+      total++
+      if (results.length < limit) results.push(nodeResult(graph, node.id))
+    }
+  }
+  return { results, total }
 }
 
 /** Explicit incoming links and same-document aliases are distinct reference types. */

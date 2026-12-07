@@ -19,9 +19,10 @@ test('ten thousand nodes remain searchable and outline rendering stays bounded',
   await expect(page.getByRole('dialog')).toBeHidden()
   await expect(page.locator('.statusbar')).toContainText('10000 个节点')
   const importedMs = Date.now() - started
-  await page.getByLabel('搜索节点', { exact: true }).fill('性能节点 9999')
+  await page.getByRole('button', { name: '搜索', exact: true }).click()
+  await page.getByLabel('搜索关键词').fill('性能节点 9999')
   const searchStarted = Date.now()
-  await page.locator('.search-results').getByRole('button', { name: '性能节点 9999', exact: true }).click()
+  await page.getByRole('option').filter({ hasText: '性能节点 9999' }).click()
   await expect(page.locator('[data-placement="n9999"]')).toBeVisible()
   const searchMs = Date.now() - searchStarted
   const canvasNodes = await page.locator('.vue-flow__node').count()

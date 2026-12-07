@@ -1,14 +1,16 @@
 <script setup lang="ts">
 import {
-  ArrowDownToLine, ArrowLeftRight, ArrowUpFromLine, BookOpen, ChevronDown, Settings,
-  GitBranch, History, LayoutList, Network, PanelLeft, Plus, Redo2, Search, Sparkles, Undo2, X,
+  ArrowDownToLine, ArrowUpFromLine, BookOpen, ChevronDown, Settings,
+  Archive, History, Network, PanelLeft, Plus,
 } from '@lucide/vue'
 import GraphCanvas from './components/GraphCanvas.vue'
-import NodeToolbar from './components/NodeToolbar.vue'
+import GraphLibrary from './components/GraphLibrary.vue'
+// Bundle the sidebar logo with a content hash so updated branding cannot reuse the old public URL cache.
+import brandIcon from './assets/brand.svg'
+import CanvasToolbar from './components/CanvasToolbar.vue'
 import NodeStatus from './components/NodeStatus.vue'
 import VirtualOutline from './components/VirtualOutline.vue'
 import CommandPalette from './components/CommandPalette.vue'
-import BatchSelectionBar from './components/BatchSelectionBar.vue'
 import NodeDetails from './components/NodeDetails.vue'
 import { computed } from 'vue'
 import EditorDialogs from './components/EditorDialogs.vue'
@@ -18,37 +20,33 @@ import { useEditor } from './composables/useEditor.ts'
 const editor = useEditor()
 const preferences = usePreferences()
 const {
-  workspace, active, graph, library, loading, saveState, storageIssue,
-  selection, selectMany, moveMany, batchTags, batchDelete, commandOpen, openCommands, knowledge, backlinks, jumpKnowledge,
-  restoring, backupWorkspace, restoreWorkspace, selected, focus, folded, descendantCounts,
-  view, showLibrary, search, tag, linking, message, nodeMenu,
-  item, tags, aliases, allRows, outline, matches, highlighted,
+  workspace, graph, library, loading, saveState, storageIssue,
+  selection, selectMany, moveMany, commandOpen, knowledge, backlinks, jumpKnowledge,
+  backupWorkspace, requestDeleteGraph, selected, focus, folded, descendantCounts,
+  view, showLibrary, linking, message, nodeMenu,
+  item, aliases, allRows, outline, highlighted,
   visibleGraph, related, notify, report, select, toggleFold, reveal,
   editTitle, add, addParent, reorderSelected, foldSelected, deleteSingle, copyFromMenu,
-  pasteFromMenu, openNodeMenu, runNodeAction, changeItem, renameNode, dropMove, arrange,
+  pasteFromMenu, openNodeMenu, runNodeAction, changeItem, renameNode, dropMove,
   duplicate, removeSelected, openPanel, editRelation, visitLink, openGraph,
 } = editor
 const depths = computed(() => hierarchyDepths(graph.value))
 const selectedDepth = computed(() => depths.value.get(selected.value ?? '') ?? 0)
+
+function reorderLibrary(id: string, targetId: string, after: boolean): void {
+  try { workspace.reorderLibrary(id, targetId, after) }
+  catch { notify('图谱排序保存失败，请重试') }
+}
 </script>
 
 <template>
   <!-- Graph editing, outline navigation and dialogs share the same document. -->
   <div class="workspace">
     <aside v-if="showLibrary" class="sidebar">
-      <div class="brand"><span class="brand-mark"><GitBranch :size="22" /></span><div><strong>知枝</strong><span>个人知识图谱</span></div></div>
+      <div class="brand"><img class="brand-mark" :src="brandIcon" alt="" width="42" height="42"><div><strong>知枝</strong></div></div>
       <button class="new-graph" type="button" @click="openPanel('new')"><Plus :size="17" /> 新建图谱</button>
       <div class="library-label">我的图谱</div>
-      <nav class="library" aria-label="我的图谱">
-        <button v-for="entry in library" :key="entry.id" type="button" :class="{ current: entry.id === graph.id }"
-          :aria-current="entry.id === graph.id ? 'page' : undefined" @click="openGraph(entry.id)">
-          <Network :size="17" /><span>{{ entry.title }}</span>
-        </button>
-      </nav>
-      <div class="sidebar-bottom"><small>全部图谱 · 恢复为副本</small>
-        <button class="text-action" type="button" @click="backupWorkspace">备份工作区</button>
-        <label class="text-action">{{ restoring ? '正在恢复…' : '恢复工作区（副本）' }}<input aria-label="恢复工作区备份" type="file" accept=".json" :disabled="restoring" @change="restoreWorkspace"></label>
-      </div>
+      <GraphLibrary :entries="library" :active-id="graph.id" @open="openGraph" @reorder="reorderLibrary" @remove="requestDeleteGraph" />
     </aside>
 
     <main class="main">
@@ -74,41 +72,12 @@ const selectedDepth = computed(() => depths.value.get(selected.value ?? '') ?? 0
           <button class="quiet-button" type="button" @click="openPanel('import')"><ArrowUpFromLine :size="16" /> 导入</button>
           <button class="quiet-button" type="button" @click="openPanel('history')"><History :size="16" /> 历史</button>
           <button class="primary-button" type="button" @click="openPanel('export')"><ArrowDownToLine :size="16" /> 导出</button>
+          <button class="quiet-button workspace-backup-trigger" type="button" aria-label="工作区备份与恢复" title="工作区备份与恢复" @click="openPanel('workspace')"><Archive :size="16" /><span>备份</span></button>
         </div>
       </header>
-      <div class="tools">
-        <button class="quiet-button ai-button hide-small" type="button" @click="openPanel('ai')"><Sparkles :size="15" /> AI 整理</button>
-        <label v-if="tags.length" class="tag-filter"><select v-model="tag" aria-label="按标签筛选"><option value="">所有标签</option><option v-for="label in tags" :key="label">{{ label }}</option></select></label>
-        <button class="quiet-button" type="button" title="搜索全部图谱与命令（Ctrl / ⌘ + K）" @click="openCommands()"><Search :size="16" /> 全局搜索</button>
-        <div class="search">
-          <Search :size="16" /><input :ref="(element) => editor.searchField.value = element as HTMLInputElement | undefined" v-model="search" aria-label="搜索节点" placeholder="搜索节点…" @keydown.enter="matches[0] && reveal(matches[0].id)">
-          <button v-if="search" class="icon-button" type="button" aria-label="清除搜索" @click="search = ''"><X :size="15" /></button>
-          <div v-if="search.trim()" class="search-results">
-            <button v-for="result in matches.slice(0, 30)" :key="result.id" type="button" @click="reveal(result.id); search = ''">{{ result.title }}</button>
-            <span v-if="!matches.length">没有匹配的节点</span>
-          </div>
-        </div>
-      </div>
-
       <div class="editor">
         <div class="canvas-workspace">
-          <div class="canvas-tools" role="region" aria-label="画布工具栏">
-            <div class="tabs" aria-label="视图">
-              <!-- Icon-only view switches retain hover hints and accessible names. -->
-              <button type="button" title="图谱" aria-label="图谱" :class="{ active: view === 'canvas' }" :aria-pressed="view === 'canvas'" @click="view = 'canvas'"><Network :size="15" /></button>
-              <button type="button" title="大纲" aria-label="大纲" :class="{ active: view === 'outline' }" :aria-pressed="view === 'outline'" @click="view = 'outline'"><LayoutList :size="16" /></button>
-            </div>
-            <span class="title-divider" />
-            <button class="icon-button" type="button" aria-label="撤销" title="撤销" @click="active?.undo.undo()"><Undo2 :size="17" /></button>
-            <button class="icon-button" type="button" aria-label="重做" title="重做" @click="active?.undo.redo()"><Redo2 :size="17" /></button>
-            <!-- Keep toolbar labels compact; hover titles explain the full actions. -->
-            <button class="quiet-button" type="button" title="添加节点" @click="add(selected ? 'child' : 'root')"><Plus :size="16" /> 节点</button>
-            <button class="quiet-button" type="button" title="自动排版" @click="arrange"><ArrowLeftRight :size="15" /> 排版</button>
-            <span class="title-divider" />
-            <BatchSelectionBar v-if="selection.size > 1" :count="selection.size" @tags="batchTags" @delete="batchDelete" @clear="selectMany([])" />
-            <NodeToolbar v-else :item="item" :depth="selectedDepth" @change="item && changeItem(item.id, $event)"
-              @add="add" @parent="addParent" />
-          </div>
+          <CanvasToolbar :editor="editor" :depth="selectedDepth" />
           <div class="canvas-content">
             <div v-if="loading" class="empty">正在打开图谱…</div>
             <div v-else-if="!allRows.length" class="empty"><Network :size="32" /><button class="primary-button" type="button" @click="add('root')"><Plus :size="16" /> 添加第一个节点</button></div>

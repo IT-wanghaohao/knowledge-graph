@@ -75,6 +75,8 @@ function applyNodeChanges(changes: NodeChangeset<Card>): void {
 }
 
 const layout = computed(() => layoutGraph(props.graph, props.folded, props.focus ?? undefined))
+// Layout starts at the first root, or the focused branch root when focus is active.
+const locateTarget = computed(() => props.selected ?? layout.value[0]?.id)
 const depths = computed(() => hierarchyDepths(props.graph))
 const targetNodes = computed<Card[]>(() => {
   const tones = new Map<string, number>()
@@ -552,9 +554,11 @@ defineExpose({ centerOn, editTitle, toggleFold })
     <button v-if="focus" class="canvas-focus" type="button" @click="emit('clear-focus')"><X :size="15" /> 退出分支聚焦</button>
     <div class="canvas-controls" aria-label="缩放和导航">
       <button type="button" title="缩小" aria-label="缩小" @click="flow.zoomOut({ duration: motionDuration(120) })"><Minus :size="16" /></button>
-      <span>{{ Math.round(flow.viewport.value.zoom * 100) }}%</span>
+      <!-- Recovery controls keep navigation available when cards leave the viewport. -->
+      <button type="button" title="恢复 100% 缩放" aria-label="恢复 100% 缩放" @click="flow.zoomTo(1, { duration: motionDuration(120) })">{{ Math.round(flow.viewport.value.zoom * 100) }}%</button>
       <button type="button" title="放大" aria-label="放大" @click="flow.zoomIn({ duration: motionDuration(120) })"><Plus :size="16" /></button>
       <button type="button" title="适合画布" aria-label="适合画布" @click="fitCanvas"><LocateFixed :size="16" /></button>
+      <button type="button" :title="selected ? '定位选中节点' : '定位根节点'" :aria-label="selected ? '定位选中节点' : '定位根节点'" :disabled="!locateTarget" @click="locateTarget && centerOn(locateTarget)">定位</button>
       <button type="button" title="小地图" aria-label="小地图" :aria-pressed="minimap" @click="minimap = !minimap">▤</button>
     </div>
   </div>

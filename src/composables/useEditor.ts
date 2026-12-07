@@ -13,7 +13,7 @@ import type { BranchClipboard } from '../graph/clipboard.ts'
 import { exportJson, exportMarkdown, importMarkdown, readJson } from '../graph/formats.ts'
 import { generateOutline } from '../graph/outline.ts'
 import { saveVersion } from '../graph/history.ts'
-import { renderPng } from '../graph/image.ts'
+import { renderPng, renderSvg } from '../graph/image.ts'
 import { childrenOf, countDescendants, indexChildren, subtreeIds } from '../graph/model.ts'
 import type { Graph, Item } from '../graph/model.ts'
 import { useKnowledgeIndex } from './useKnowledgeIndex.ts'
@@ -23,13 +23,24 @@ import { useWorkspace } from '../graph/workspace.ts'
 
 /** Coordinates editing commands and workspace state independently of the application shell. */
 export function useEditor() {
-  type Panel = 'new' | 'rename' | 'import' | 'export' | 'history' | 'relation' | 'link' | 'help' | 'ai'
+  type Panel = 'new' | 'rename' | 'import' | 'export' | 'history' | 'relation' | 'link' | 'help' | 'ai' | 'workspace' | 'deleteGraph'
   const workspace = useWorkspace()
   const { active, graph, library, versions, loading, saveState, storageIssue } = workspace
   const restoring = ref(false)
+  const backingUp = ref(false)
+  const deleteTarget = ref<{ id: string; title: string }>()
+
+  function requestDeleteGraph(id: string): void {
+    const entry = library.value.find(entry => entry.id === id)
+    if (!entry) return
+    deleteTarget.value = { id, title: entry.title }
+    openPanel('deleteGraph')
+  }
 
   /** Back up every graph together so references survive moving to another browser. */
   async function backupWorkspace(): Promise<void> {
+    if (backingUp.value || restoring.value) return
+    backingUp.value = true
     try {
       const url = URL.createObjectURL(new Blob([await workspace.backup()], { type: 'application/json' }))
       const anchor = document.createElement('a')
@@ -38,12 +49,13 @@ export function useEditor() {
       anchor.click()
       setTimeout(() => URL.revokeObjectURL(url), 2000)
     } catch (error) { notify(report(error)) }
+    finally { backingUp.value = false }
   }
 
   async function restoreWorkspace(event: Event): Promise<void> {
     const input = event.target as HTMLInputElement
     const file = input.files?.[0]
-    if (!file || restoring.value) return
+    if (!file || restoring.value || backingUp.value) return
     restoring.value = true
     try {
       await workspace.restore(await file.text())
@@ -55,16 +67,13 @@ export function useEditor() {
   const selection = shallowRef(new Set<string>())
   const knowledge = useKnowledgeIndex(workspace)
   const commandOpen = ref(false)
-  const commandMode = ref<'all' | 'search'>('all')
   const backlinks = computed(() => selected.value ? incomingLinks(knowledge.graphs.value, graph.value, selected.value) : [])
   watch(selected, id => { selection.value = new Set(id ? [id] : []) }, { flush: 'sync' })
   watch(selected, () => { if (selected.value) void knowledge.refresh() })
 
-  function openCommands(mode: 'all' | 'search' = 'all'): void {
-    commandMode.value = mode
+  function openCommands(): void {
     commandOpen.value = true
     closeNodeMenu()
-    void knowledge.refresh()
   }
 
   async function jumpKnowledge(result: Pick<KnowledgeResult, 'graphId' | 'nodeId'>): Promise<void> {
@@ -119,12 +128,10 @@ export function useEditor() {
   const descendantCounts = computed(() => countDescendants(graph.value))
   const view = ref<'canvas' | 'outline'>('canvas')
   const showLibrary = ref(true)
-  const search = ref('')
   const tag = ref('')
   const linking = ref<string | null>(null)
   const message = ref('')
   const canvas = ref<InstanceType<typeof GraphCanvas>>()
-  const searchField = ref<HTMLInputElement>()
   const nodeMenu = shallowRef<{ x: number; y: number }>()
   const nodeMenuElement = ref<HTMLElement>()
   let messageTimer: ReturnType<typeof setTimeout> | undefined
@@ -132,7 +139,7 @@ export function useEditor() {
   const panel = ref<Panel>()
   const dialog = ref<HTMLDialogElement>()
   const value = ref('')
-  const format = ref<'json' | 'md' | 'png'>('json')
+  const format = ref<'json' | 'md' | 'png' | 'svg'>('json')
   const scope = ref<'graph' | 'branch'>('graph')
   const relationId = ref('')
   const linkGraph = ref('')
@@ -170,12 +177,10 @@ export function useEditor() {
   const allRows = computed(() => outlineOf(graph.value))
   const outline = computed(() => outlineOf(graph.value, folded.value, focus.value ?? undefined))
   const matches = computed(() => {
-    const query = search.value.trim().toLocaleLowerCase()
-    if (!query && !tag.value) return []
+    if (!tag.value) return []
     return allRows.value.filter(({ id }) => {
       const source = graph.value.items[graph.value.nodes[id].itemId]
-      return (!tag.value || source.tags.includes(tag.value)) &&
-        (!query || [source.title, source.note, source.url, ...source.tags].some((text) => text.toLocaleLowerCase().includes(query)))
+      return source.tags.includes(tag.value)
     })
   })
   const highlighted = computed(() => new Set(matches.value.map((node) => node.id)))
@@ -213,7 +218,6 @@ export function useEditor() {
     folded.value = new Set()
     linking.value = null
     tag.value = ''
-    search.value = ''
     closeNodeMenu()
   })
   watch(graph, (current) => {
@@ -455,7 +459,7 @@ export function useEditor() {
   function shortcuts(event: KeyboardEvent): void {
     const modifier = event.ctrlKey || event.metaKey
     // App-level navigation also works from text fields, but never interrupts another modal.
-    if (!event.isComposing && !event.altKey && !event.shiftKey && modifier && (event.key === ',' || event.key.toLowerCase() === 'k')) {
+    if (!event.isComposing && !event.altKey && !event.shiftKey && modifier && (event.key === ',' || ['k', 'f'].includes(event.key.toLowerCase()))) {
       if (panel.value || commandOpen.value) return
       event.preventDefault()
       if (event.key === ',') openPanel('help')
@@ -479,9 +483,6 @@ export function useEditor() {
     } else if (modifier && event.key.toLowerCase() === 'y') {
       event.preventDefault()
       active.value?.undo.redo()
-    } else if (modifier && event.key.toLowerCase() === 'f') {
-      event.preventDefault()
-      searchField.value?.focus()
     } else if (selected.value && !(event.target instanceof Element && event.target.closest('button:not(.outline-label), a, summary'))) {
       let action: (() => void) | undefined
       if (modifier && event.key === '/') action = foldSelected
@@ -517,6 +518,7 @@ export function useEditor() {
   }
 
   function closePanel(): Promise<void> {
+    if (restoring.value || backingUp.value || (panel.value === 'deleteGraph' && busy.value)) return Promise.resolve()
     return dismissDialog(dialog.value, () => { panel.value = undefined })
   }
 
@@ -529,7 +531,7 @@ export function useEditor() {
   const panelTitles: Record<Panel, string> = {
     new: '新建图谱', rename: '重命名图谱', import: '导入内容', export: '导出图谱',
     history: '历史版本', relation: '编辑关系', link: '链接其他图谱', help: '设置',
-    ai: 'AI 辅助整理',
+    ai: 'AI 辅助整理', workspace: '工作区备份与恢复', deleteGraph: '删除图谱',
   }
 
   watch(linkGraph, async (id) => {
@@ -572,6 +574,7 @@ export function useEditor() {
     if (scope.value === 'branch' && !root) throw new Error('请先选择分支')
     const name = (root ? item.value?.title : graph.value.title)?.replace(/[<>:"/\\|?*]/g, '_') || '图谱'
     const content = format.value === 'png' ? await renderPng(graph.value, root)
+      : format.value === 'svg' ? renderSvg(graph.value, root)
       : new Blob([format.value === 'json' ? exportJson(graph.value, root) : exportMarkdown(graph.value, root)],
         { type: format.value === 'json' ? 'application/json' : 'text/markdown;charset=utf-8' })
     const url = URL.createObjectURL(content)
@@ -587,7 +590,14 @@ export function useEditor() {
     busy.value = true
     issue.value = ''
     try {
-      if (panel.value === 'new') await workspace.create(value.value.trim() || '未命名图谱')
+      if (panel.value === 'workspace') return
+      if (panel.value === 'deleteGraph') {
+        if (!deleteTarget.value) return
+        await workspace.remove(deleteTarget.value.id)
+        notify('图谱已删除')
+        busy.value = false
+      }
+      else if (panel.value === 'new') await workspace.create(value.value.trim() || '未命名图谱')
       else if (panel.value === 'rename') active.value?.edit((draft) => { draft.title = value.value.trim() || '未命名图谱' })
       else if (panel.value === 'import') {
         const text = value.value.replace(/^\uFEFF/, '').trim()
@@ -640,11 +650,11 @@ export function useEditor() {
 
 
   return {
-    selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, commandMode, openCommands, jumpKnowledge,
+    selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, openCommands, jumpKnowledge,
     workspace, active, graph, library, versions, loading, saveState,
-    storageIssue, restoring, backupWorkspace, restoreWorkspace, selected, focus, folded,
-    descendantCounts, view, showLibrary, search, tag, linking, message,
-    canvas, searchField, nodeMenu, nodeMenuElement, panel, dialog, value,
+    storageIssue, restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget, requestDeleteGraph, selected, focus, folded,
+    descendantCounts, view, showLibrary, tag, linking, message,
+    canvas, nodeMenu, nodeMenuElement, panel, dialog, value,
     format, scope, relationId, linkGraph, linkNode, linkOptions, versionId,
     restoreId, aiPreview, model, busy, issue, item, tags,
     aliases, selectedVersion, outlineOf, allRows, outline, matches, highlighted,

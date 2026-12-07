@@ -37,8 +37,23 @@ export function useWorkspace() {
   let generation = 0
 
   function remember(entry: LibraryEntry): void {
-    library.value = [entry, ...library.value.filter((candidate) => candidate.id !== entry.id)]
+    // Opening a graph updates recency without changing the user's sidebar order.
+    const index = library.value.findIndex(candidate => candidate.id === entry.id)
+    if (index < 0) library.value = [entry, ...library.value]
+    else library.value = library.value.map(candidate => candidate.id === entry.id ? entry : candidate)
     saveLibrary(library.value)
+  }
+
+  /** Save manual ordering before publishing it so a storage failure leaves the visible order intact. */
+  function reorderLibrary(id: string, targetId: string, after = false): void {
+    if (id === targetId) return
+    const entry = library.value.find(candidate => candidate.id === id)
+    if (!entry || !library.value.some(candidate => candidate.id === targetId)) return
+    const next = library.value.filter(candidate => candidate.id !== id)
+    const index = next.findIndex(candidate => candidate.id === targetId)
+    next.splice(index + Number(after), 0, entry)
+    saveLibrary(next)
+    library.value = next
   }
 
   async function open(id: string, initialize?: (doc: GraphDocument) => void): Promise<void> {
@@ -101,7 +116,8 @@ export function useWorkspace() {
   async function start(): Promise<void> {
     try { library.value = loadLibrary() }
     catch { storageIssue.value = '图谱索引无法读取，请修复索引以找回本地图谱'; loading.value = false; return }
-    if (library.value.length) await open(library.value[0].id)
+    // Recency chooses the startup document independently of the manually ordered index.
+    if (library.value.length) await open(library.value.reduce((latest, entry) => entry.openedAt > latest.openedAt ? entry : latest).id)
     else await open(crypto.randomUUID(), (doc) => {
       doc.edit(seedExample)
       doc.undo.clear()
@@ -128,6 +144,33 @@ export function useWorkspace() {
       return doc.read()
     } finally {
       doc.destroy()
+    }
+  }
+
+  /** Release the active database before deleting it; persist the index first and roll it back on failure. */
+  async function remove(id: string): Promise<void> {
+    if (!library.value.some(entry => entry.id === id)) return
+    if (active.value?.id === id) {
+      const next = library.value.find(entry => entry.id !== id)
+      if (next) await open(next.id)
+      else await create('未命名图谱')
+    }
+    const previous = library.value
+    const remaining = previous.filter(entry => entry.id !== id)
+    saveLibrary(remaining)
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const request = indexedDB.deleteDatabase('knowledge-graph:' + id)
+        request.onsuccess = () => resolve()
+        request.onerror = () => reject(request.error ?? new Error('图谱删除失败'))
+        // A blocked delete cannot be cancelled; keep it pending until other connections close.
+        request.onblocked = () => { storageIssue.value = '删除正在等待其他窗口释放图谱，请关闭其他窗口' }
+      })
+      library.value = remaining
+      storageIssue.value = ''
+    } catch (error) {
+      saveLibrary(previous)
+      throw error
     }
   }
 
@@ -178,5 +221,5 @@ export function useWorkspace() {
     generation++
     active.value?.destroy()
   })
-  return { active, graph, library, versions, loading, saveState, storageIssue, start, open, create, readGraph, repair, retry, backup, restore }
+  return { active, graph, library, versions, loading, saveState, storageIssue, start, open, create, readGraph, reorderLibrary, remove, repair, retry, backup, restore }
 }

@@ -1,6 +1,60 @@
 import { test, expect } from '@playwright/test'
 import { readFile } from 'node:fs/promises'
 
+// Compact menus must preserve editing and search instead of clipping them offscreen.
+test('unified toolbar keeps search and compact node tools available', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.map-card').first().click()
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.getByRole('button', { name: '关闭节点详情' }).click()
+  await page.getByRole('button', { name: '切换图谱列表' }).click()
+  const toolbar = page.getByRole('region', { name: '画布工具栏' })
+  await expect(toolbar.getByRole('button', { name: '搜索', exact: true })).toBeInViewport()
+  await toolbar.getByLabel('更多操作', { exact: true }).click()
+  await expect(toolbar.getByRole('button', { name: 'AI 整理', exact: true })).toBeVisible()
+  await expect(toolbar.getByRole('region', { name: '节点工具栏' })).toBeVisible()
+  await expect(toolbar.getByLabel('节点颜色', { exact: true })).toBeDisabled()
+  await page.screenshot({ path: '.local-test/compact-toolbar.png', fullPage: true, animations: 'disabled' })
+  await toolbar.getByRole('button', { name: '搜索', exact: true }).click()
+  const dialog = page.getByRole('dialog', { name: '搜索', exact: true })
+  await expect(dialog).toBeVisible()
+  await expect(dialog.getByLabel('搜索关键词')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(dialog).toBeHidden()
+  await page.keyboard.press('Control+f')
+  await expect(dialog).toBeVisible()
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true)
+})
+
+// Exercise actual downloads and viewport controls, not just export serialization.
+test('image downloads support PNG and SVG and viewport recovery restores readable zoom', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.map-card').first().click()
+  await page.getByRole('button', { name: '缩小', exact: true }).click()
+  await page.getByRole('button', { name: '恢复 100% 缩放', exact: true }).click()
+  await expect(page.getByRole('button', { name: '恢复 100% 缩放', exact: true })).toHaveText('100%')
+  await page.getByRole('button', { name: '定位选中节点', exact: true }).click()
+  await expect(page.locator('.map-card.selected')).toBeInViewport()
+  // Clearing selection must leave root navigation available without selecting a node.
+  await page.getByRole('button', { name: '关闭节点详情' }).click()
+  await page.getByRole('button', { name: '定位根节点', exact: true }).click()
+  await expect(page.locator('.map-card').first()).toBeInViewport()
+  await expect(page.locator('.map-card.selected')).toHaveCount(0)
+  for (const format of ['png', 'svg']) {
+    await page.getByRole('button', { name: '导出', exact: true }).click()
+    const dialog = page.getByRole('dialog', { name: '导出图谱' })
+    await dialog.getByRole('combobox', { name: '格式', exact: true }).selectOption(format)
+    const downloading = page.waitForEvent('download')
+    await dialog.getByRole('button', { name: '下载', exact: true }).click()
+    const download = await downloading
+    expect(download.suggestedFilename()).toMatch(new RegExp(`\\.${format}$`))
+    const buffer = await readFile((await download.path())!)
+    if (format === 'png') expect(buffer.subarray(0, 8).toString('hex')).toBe('89504e470d0a1a0a')
+    else expect(buffer.toString()).toContain('<svg xmlns="http://www.w3.org/2000/svg"')
+    await expect(dialog).not.toBeVisible()
+  }
+})
+
 // Use isolated browser storage so real personal graphs are never touched by tests.
 test('editing, undo and redo survive refresh and offline reopening', async ({ page, context }) => {
   await page.goto('/')
@@ -32,19 +86,23 @@ test('corrupt library can be repaired without losing saved graphs', async ({ pag
 test('workspace backup restores graphs as copies and graph switching retains edits', async ({ page }) => {
   await page.goto('/')
   await expect(page.getByText('已保存到本地', { exact: true })).toBeVisible()
+  await page.getByRole('button', { name: '工作区备份与恢复', exact: true }).click()
   const download = page.waitForEvent('download')
   await page.getByRole('button', { name: '备份工作区', exact: true }).click()
   const file = await download
   const buffer = await readFile((await file.path())!)
   await page.getByLabel('恢复工作区备份').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer })
   await expect(page.getByText('工作区已恢复为副本，原有图谱保留')).toBeVisible()
-  const graphs = page.getByRole('navigation', { name: '我的图谱' }).getByRole('button')
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  const graphs = page.locator('.library-open')
   await expect(graphs).toHaveCount(2)
   await page.getByRole('button', { name: '节点', exact: true }).click()
   await expect(page.getByText('10 个节点 · 0 条关系', { exact: true })).toBeVisible()
   await graphs.nth(1).click()
   await expect(page.getByText('9 个节点 · 0 条关系', { exact: true })).toBeVisible()
-  await graphs.nth(1).click()
+  // Switching no longer moves a row: the edited restored copy stays at index zero.
+  await graphs.nth(0).click()
   await expect(page.getByText('10 个节点 · 0 条关系', { exact: true })).toBeVisible()
 })
 
