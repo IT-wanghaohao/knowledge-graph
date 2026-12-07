@@ -15,9 +15,14 @@ export default defineConfig({
                 display: "standalone",
                 theme_color: "#f8f7fc",
                 background_color: "#f8f7fc",
+                icons: [
+                    { src: "/icon.svg", sizes: "any", type: "image/svg+xml", purpose: "any" },
+                    { src: "/icon-192.png", sizes: "192x192", type: "image/png" },
+                    { src: "/icon-512.png", sizes: "512x512", type: "image/png" },
+                ],
             },
             workbox: {
-                globPatterns: ["**/*.{js,css,html,webmanifest}"],
+                globPatterns: ["**/*.{js,css,html,webmanifest,svg,png}"],
             },
         }),
     ],

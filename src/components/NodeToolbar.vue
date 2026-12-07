@@ -22,6 +22,6 @@ const emit = defineEmits<{
     <fieldset :disabled="!item" class="appearance-fieldset">
       <NodeAppearance :item="item ?? { id: '', title: '', note: '', url: '', tags: [] }" :depth="depth" @change="emit('change', $event)" />
     </fieldset>
-    <span v-if="!item" class="toolbar-hint">选择节点后编辑</span>
+    <!-- <span v-if="!item" class="toolbar-hint">选择节点后编辑</span> -->
   </div>
 </template>

@@ -1,0 +1,10 @@
+.brand-mark {
+  width: 42px;
+  height: 42px;
+  display: grid;
+  place-items: center;
+  border-radius: 13px;
+  color: #fff;
+  background: linear-gradient(145deg, #9b7be9, #6040ae 78%);
+  box-shadow: 0 4px 12px #7b55c643;
+}

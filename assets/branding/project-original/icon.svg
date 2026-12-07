@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 42 42">
+  <!-- Initial release brand: original gradient tile and Lucide GitBranch at 22px. See LICENSE. -->
+  <defs>
+    <linearGradient id="tile" x1="0.15" y1="0" x2="0.85" y2="1">
+      <stop stop-color="#9b7be9"/>
+      <stop offset="78%" stop-color="#6040ae"/>
+    </linearGradient>
+  </defs>
+  <rect width="42" height="42" rx="13" fill="url(#tile)"/>
+  <g transform="translate(10 10) scale(0.9166667)" fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 6a9 9 0 0 0-9 9V3"/>
+    <circle cx="18" cy="6" r="3"/>
+    <circle cx="6" cy="18" r="3"/>
+  </g>
+</svg>

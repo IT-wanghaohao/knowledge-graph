@@ -5,6 +5,7 @@ import type { useEditor } from '../composables/useEditor.ts'
 import type { usePreferences } from '../composables/usePreferences.ts'
 import { exportMarkdown } from '../graph/formats.ts'
 import SettingsPanel from './SettingsPanel.vue'
+import WorkspaceBackup from './WorkspaceBackup.vue'
 // Dialogs share editor refs so commands and inputs have one source of truth.
 const props = defineProps<{ editor: ReturnType<typeof useEditor>; preferences: ReturnType<typeof usePreferences> }>()
 const {
@@ -12,6 +13,7 @@ const {
   scope, relationId, linkGraph, linkNode, linkOptions, versionId, restoreId,
   aiPreview, model, busy, issue, selectedVersion, outlineOf, closePanel,
   panelTitles, importFile, copyOutline, submit, saveCurrentVersion,
+  restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget,
 } = toRefs(reactive(props.editor))
 </script>
 <template>
@@ -26,7 +28,8 @@ const {
         </template>
         <template v-if="panel === 'export'">
           <label>范围<select v-model="scope"><option value="graph">整张图谱</option><option value="branch" :disabled="!selected">只导出选中的分支</option></select></label>
-          <label>格式<select v-model="format"><option value="json">JSON · 完整备份</option><option value="md">Markdown · 大纲</option><option value="png">PNG · 图片</option></select></label>
+          <label>格式<select v-model="format"><option value="json">JSON · 完整备份</option><option value="md">Markdown · 大纲</option><option value="png">PNG · 位图</option><option value="svg">SVG · 矢量图</option></select></label>
+          <p v-if="format === 'png' || format === 'svg'">PNG 适合分享；大图谱建议选 SVG，放大查看仍清晰。两种格式均包含折叠节点，可选择只导出分支。</p>
         </template>
         <template v-if="panel === 'link'">
           <label>目标图谱<select v-model="linkGraph" @change="linkNode = ''"><option value="">选择图谱</option><option v-for="entry in library" :key="entry.id" :value="entry.id">{{ entry.title }}</option></select></label>
@@ -47,13 +50,22 @@ const {
           <pre v-else class="preview">{{ exportMarkdown(aiPreview) }}</pre>
         </template>
         <SettingsPanel v-if="panel === 'help'" :preferences="preferences" />
+        <WorkspaceBackup v-if="panel === 'workspace'" :count="library.length" :restoring="restoring" :backing-up="backingUp"
+          @backup="backupWorkspace" @restore="restoreWorkspace" />
+        <template v-if="panel === 'deleteGraph' && deleteTarget">
+          <p>确定删除「<strong>{{ deleteTarget.title }}</strong>」吗？</p>
+          <p>该图谱的全部节点和历史版本将从本机删除，无法撤销。其他图谱指向它的链接将无法打开；需要保留时，请先备份工作区。</p>
+          <p v-if="library.length === 1">删除最后一张图谱后，会新建一张空白图谱。</p>
+          <p v-if="busy" role="status">正在删除，请稍候…</p>
+        </template>
         <div v-if="issue" class="form-error" role="alert">{{ issue }}</div>
-        <div v-if="panel !== 'help'" class="dialog-actions">
+        <div v-if="panel !== 'help' && panel !== 'workspace'" class="dialog-actions">
+          <button v-if="panel === 'deleteGraph'" class="quiet-button" type="button" :disabled="busy" @click="closePanel">取消</button>
           <button v-if="panel === 'export'" class="quiet-button" type="button" @click="copyOutline">复制大纲</button>
           <button v-if="panel === 'history'" class="quiet-button" type="button" @click="saveCurrentVersion">保存当前版本</button>
           <button v-if="panel === 'history' && versionId" class="quiet-button danger" type="button" @click="active?.ydoc.getMap('versions').delete(versionId); versionId = ''; restoreId = ''">删除选中版本</button>
           <button v-if="panel === 'relation'" class="quiet-button danger" type="button" @click="active?.edit((draft) => { delete draft.edges[relationId] }); closePanel()">删除关系</button>
-          <button class="primary-button" type="submit" :disabled="busy">{{ panel === 'ai' ? (aiPreview ? '加入图谱' : '生成大纲') : panel === 'history' ? '恢复为副本' : panel === 'export' ? '下载' : '确定' }}</button>
+          <button class="primary-button" :class="{ 'delete-confirm': panel === 'deleteGraph' }" type="submit" :disabled="busy">{{ panel === 'deleteGraph' ? '确认删除' : panel === 'ai' ? (aiPreview ? '加入图谱' : '生成大纲') : panel === 'history' ? '恢复为副本' : panel === 'export' ? '下载' : '确定' }}</button>
         </div>
       </form>
     </dialog>

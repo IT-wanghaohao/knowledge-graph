@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createGraph } from '../src/graph/model.ts'
 import { addNode } from '../src/graph/edit.ts'
-import { incomingLinks, searchKnowledge, selectionRoots } from '../src/graph/knowledge.ts'
+import { incomingLinks, searchKnowledge, searchKnowledgePage, selectionRoots } from '../src/graph/knowledge.ts'
 
 // Search must include notes/tags while preserving each placement's navigation path.
 test('search finds content across graphs and returns hierarchy paths', () => {
@@ -17,6 +17,22 @@ test('search finds content across graphs and returns hierarchy paths', () => {
   assert.equal(result[0].path, '主题')
   assert.equal(searchKnowledge([second], 'vector')[0].nodeId, other)
   assert.deepEqual(searchKnowledge([first], '   '), [])
+})
+
+// A capped search must retain the full count, including aliases and other graphs.
+test('bounded search preserves totals, ordering and current content', () => {
+  const first = createGraph('一'), second = createGraph('二')
+  const parent = addNode(first, '匹配'), child = addNode(first, '匹配子节点', parent)
+  addNode(first, '', null, first.nodes[child].itemId)
+  addNode(second, '匹配')
+  const page = searchKnowledgePage([first, second], '匹配', 2)
+  assert.equal(page.total, 4)
+  assert.deepEqual(page.results.map(result => result.nodeId), [parent, child])
+  assert.equal(page.results[1].path, '匹配')
+  assert.deepEqual(searchKnowledgePage([first, second], '匹配', 0), { results: [], total: 4 })
+  assert.deepEqual(searchKnowledgePage([first], '  '), { results: [], total: 0 })
+  first.items[first.nodes[child].itemId].title = '已修改'
+  assert.equal(searchKnowledgePage([first, second], '匹配').total, 2)
 })
 
 test('backlinks distinguish aliases and cross-graph incoming links', () => {

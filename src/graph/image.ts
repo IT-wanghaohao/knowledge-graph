@@ -4,7 +4,7 @@ import { layoutGraph } from './layout.ts'
 import type { Graph } from './model.ts'
 
 /** Export from model coordinates so folded and off-screen nodes are included. */
-export async function renderPng(graph: Graph, root?: string): Promise<Blob> {
+function exportScene(graph: Graph, root?: string) {
   const source = root ? exportBranch(graph, root) : graph
   const layout = layoutGraph(source, new Set())
   if (!layout.length) throw new Error('当前图谱没有可以导出的节点')
@@ -17,6 +17,12 @@ export async function renderPng(graph: Graph, root?: string): Promise<Blob> {
   }
   const width = right - left + 88
   const height = bottom - top + 88
+  return { source, layout, left, top, width, height }
+}
+
+/** Raster exports are bounded to avoid exhausting the browser's canvas memory. */
+export async function renderPng(graph: Graph, root?: string): Promise<Blob> {
+  const { source, layout, left, top, width, height } = exportScene(graph, root)
   const scale = Math.min(2, 8192 / Math.max(width, height), Math.sqrt(18_000_000 / (width * height)))
   const canvas = document.createElement('canvas')
   canvas.width = Math.max(1, Math.round(width * scale))
@@ -69,4 +75,44 @@ export async function renderPng(graph: Graph, root?: string): Promise<Blob> {
   }
   return new Promise((resolve, reject) =>
     canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('PNG 生成失败')), 'image/png'))
+}
+
+/** Escape all model text and attributes: exported SVG must remain inert XML. */
+function xml(value: string): string {
+  return value.replace(/[&<>"']/g, character => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[character]!)
+}
+
+/** Vector exports retain model dimensions and include folded/offscreen descendants. */
+export function renderSvg(graph: Graph, root?: string): Blob {
+  const { source, layout, left, top, width, height } = exportScene(graph, root)
+  const index = new Map(layout.map(node => [node.id, node]))
+  const parts = [`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="${height}" viewBox="${left - 44} ${top - 44} ${width} ${height}">`,
+    `<rect x="${left - 44}" y="${top - 44}" width="${width}" height="${height}" fill="#f8f7fb"/>`]
+  const stroke = (from: string, to: string, dashed = false) => {
+    const a = index.get(from), b = index.get(to)
+    if (!a || !b) return
+    const x = a.position.x + a.width, y = a.position.y + a.height / 2
+    const endY = b.position.y + b.height / 2, middle = (x + b.position.x) / 2
+    parts.push(`<path d="M ${x} ${y} C ${middle} ${y} ${middle} ${endY} ${b.position.x} ${endY}" fill="none" stroke="${dashed ? '#9476bb' : '#b8acce'}" stroke-width="2"${dashed ? ' stroke-dasharray="6 4"' : ''}/>`)
+  }
+  for (const node of layout) if (node.parentId) stroke(node.parentId, node.id)
+  for (const edge of Object.values(source.edges)) stroke(edge.source, edge.target, true)
+  const depths = hierarchyDepths(graph)
+  for (const node of layout) {
+    const item = source.items[source.nodes[node.id].itemId]
+    const colors = nodeColors(item, depths.get(node.id) ?? node.depth)
+    const { x, y } = node.position
+    parts.push(`<rect x="${x}" y="${y}" width="${node.width}" height="${node.height}" rx="13" fill="${xml(colors.background)}" stroke="#d4c9e9"/>`)
+    const prefix = [item.icon, statusLabel(item)].filter(Boolean).join(' ')
+    const lines = ((prefix ? prefix + ' ' : '') + item.title).split(/\r\n?|\n/)
+    const firstLine = y + node.height / 2 - (lines.length - 1) * 10
+    lines.forEach((line, offset) => {
+      // Bound long titles like the PNG renderer so text cannot cover nearby nodes.
+      const estimatedWidth = Array.from(line).reduce((sum, character) => sum + (character.codePointAt(0)! < 128 ? 10 : 18), 0)
+      const fit = estimatedWidth > node.width - 32 ? ` textLength="${node.width - 32}" lengthAdjust="spacingAndGlyphs"` : ''
+      parts.push(`<text x="${x + 16}" y="${firstLine + offset * 20}" dominant-baseline="central" font-family="system-ui, sans-serif" font-size="17" font-weight="600" fill="${xml(colors.color)}"${fit}>${xml(line)}</text>`)
+    })
+  }
+  parts.push('</svg>')
+  return new Blob([parts.join('\n')], { type: 'image/svg+xml;charset=utf-8' })
 }
