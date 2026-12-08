@@ -5,11 +5,13 @@ import type { useEditor } from '../composables/useEditor.ts'
 import type { usePreferences } from '../composables/usePreferences.ts'
 import { exportMarkdown } from '../graph/formats.ts'
 import SettingsPanel from './SettingsPanel.vue'
+import ImageExportOptions from './ImageExportOptions.vue'
+import { templates } from '../graph/templates.ts'
 import WorkspaceBackup from './WorkspaceBackup.vue'
 // Dialogs share editor refs so commands and inputs have one source of truth.
 const props = defineProps<{ editor: ReturnType<typeof useEditor>; preferences: ReturnType<typeof usePreferences> }>()
 const {
-  active, library, versions, selected, panel, value, format,
+  graph, templateId, imageOptions, taskLabel, cancelTask, active, library, versions, selected, panel, value, format,
   scope, relationId, linkGraph, linkNode, linkOptions, versionId, restoreId,
   aiPreview, model, busy, issue, selectedVersion, outlineOf, closePanel,
   panelTitles, importFile, copyOutline, submit, saveCurrentVersion,
@@ -20,7 +22,13 @@ const {
     <dialog :ref="(element) => props.editor.dialog.value = element as HTMLDialogElement | undefined" class="workspace-dialog" :class="{ 'settings-dialog': panel === 'help' }" aria-labelledby="workspace-dialog-title" @close="!props.editor.dialog.value?.open && (panel = undefined)" @cancel.prevent="closePanel">
       <form v-if="panel" @submit.prevent="submit">
         <div class="dialog-heading"><h2 id="workspace-dialog-title">{{ panelTitles[panel] }}</h2><button class="icon-button" type="button" aria-label="关闭" @click="closePanel"><X :size="20" /></button></div>
+        <fieldset class="dialog-fields" :disabled="busy">
         <label v-if="panel === 'new' || panel === 'rename' || panel === 'relation'">{{ panel === 'relation' ? '关系名称' : '图谱名称' }}<input v-model="value" autofocus></label>
+        <div v-if="panel === 'new'" class="template-grid" role="group" aria-label="图谱模板">
+          <button v-for="entry in templates" :key="entry.id" type="button" :aria-pressed="templateId === entry.id" :class="{ selected: templateId === entry.id }" @click="templateId = entry.id; if (!value) value = entry.id === 'blank' ? '' : entry.title">
+            <strong>{{ entry.title }}</strong><small>{{ entry.description }}</small>
+          </button>
+        </div>
         <template v-if="panel === 'import'">
           <label>选择文件<input type="file" accept=".json,.md,.markdown,.txt" @change="importFile"></label>
           <label>或粘贴 JSON、Markdown 大纲或缩进文本<textarea v-model="value" rows="6" required /></label>
@@ -29,7 +37,7 @@ const {
         <template v-if="panel === 'export'">
           <label>范围<select v-model="scope"><option value="graph">整张图谱</option><option value="branch" :disabled="!selected">只导出选中的分支</option></select></label>
           <label>格式<select v-model="format"><option value="json">JSON · 完整备份</option><option value="md">Markdown · 大纲</option><option value="png">PNG · 位图</option><option value="svg">SVG · 矢量图</option></select></label>
-          <p v-if="format === 'png' || format === 'svg'">PNG 适合分享；大图谱建议选 SVG，放大查看仍清晰。两种格式均包含折叠节点，可选择只导出分支。</p>
+          <ImageExportOptions v-if="format === 'png' || format === 'svg'" :graph="graph" :root="scope === 'branch' ? selected ?? undefined : undefined" :format="format" :options="imageOptions" @change="imageOptions = $event" />
         </template>
         <template v-if="panel === 'link'">
           <label>目标图谱<select v-model="linkGraph" @change="linkNode = ''"><option value="">选择图谱</option><option v-for="entry in library" :key="entry.id" :value="entry.id">{{ entry.title }}</option></select></label>
@@ -59,6 +67,8 @@ const {
           <p v-if="library.length === 1">删除最后一张图谱后，会新建一张空白图谱。</p>
           <p v-if="busy" role="status">正在删除，请稍候…</p>
         </template>
+        </fieldset>
+        <div v-if="busy && taskLabel" class="task-progress" role="status"><progress aria-label="任务处理中" /><span>{{ taskLabel }}</span><button v-if="taskLabel.includes('后台')" type="button" class="quiet-button" @click="cancelTask">取消任务</button></div>
         <div v-if="issue" class="form-error" role="alert">{{ issue }}</div>
         <div v-if="panel !== 'help' && panel !== 'workspace'" class="dialog-actions">
           <button v-if="panel === 'deleteGraph'" class="quiet-button" type="button" :disabled="busy" @click="closePanel">取消</button>

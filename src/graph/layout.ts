@@ -13,6 +13,7 @@ export interface PositionedNode {
   id: string
   parentId: string | null
   depth: number
+  direction: 'left' | 'right' | 'down'
   width: number
   height: number
   position: { x: number; y: number }
@@ -40,8 +41,21 @@ function cardSize(title: string, adornments = 0): { width: number; height: numbe
 
 /** Reserve a rectangle for each subtree and align the cards by hierarchy depth. */
 export function layoutGraph(graph: Graph, folded: ReadonlySet<string>, focus?: string): PositionedNode[] {
+  const down = graph.direction === 'down'
+  const both = graph.direction === 'both'
   const children = indexChildren(graph)
   const roots = focus && graph.nodes[focus] ? [graph.nodes[focus]] : (children.get(null) ?? [])
+  // Resolve sides before folding so hidden branches never change their neighbours' side.
+  const sides = new Map<string, 'left' | 'right'>()
+  const queue = [...(children.get(null) ?? [])]
+  for (let i = 0; i < queue.length; i++) {
+    const parent = queue[i]
+    const descendants = children.get(parent.id) ?? []
+    descendants.forEach((child, index) => {
+      sides.set(child.id, parent.parentId === null ? child.side ?? (index % 2 ? 'left' : 'right') : sides.get(parent.id) ?? 'right')
+      queue.push(child)
+    })
+  }
   const pending = roots.map((node) => ({ node, depth: 0 })).reverse()
   const ordered: PositionedNode[] = []
   const visibleChildren = new Map<string, string[]>()
@@ -51,7 +65,10 @@ export function layoutGraph(graph: Graph, folded: ReadonlySet<string>, focus?: s
     const { node, depth } = pending.pop()!
     const item = graph.items[node.itemId]
     const size = cardSize(item.title, Number(Boolean(item.icon)) + Number(Boolean(item.status)))
-    ordered.push({ id: node.id, parentId: node.parentId, depth, ...size, position: { x: 0, y: 0 } })
+    if (item.image) size.height += 120
+    // Solve downward layout in transposed dimensions to keep sibling subtrees disjoint.
+    if (down) [size.width, size.height] = [size.height, size.width]
+    ordered.push({ id: node.id, parentId: node.parentId, depth, direction: down ? 'down' : both ? sides.get(node.id) ?? 'right' : graph.direction === 'left' ? 'left' : 'right', ...size, position: { x: 0, y: 0 } })
     widths[depth] = Math.max(widths[depth] ?? 0, size.width)
     const visible = folded.has(node.id) ? [] : (children.get(node.id) ?? [])
     if (visible.length) visibleChildren.set(node.id, visible.map((child) => child.id))
@@ -59,12 +76,13 @@ export function layoutGraph(graph: Graph, folded: ReadonlySet<string>, focus?: s
   }
 
   const subtreeHeights = new Map<string, number>()
-  const childHeights = new Map<string, number>()
   for (let i = ordered.length - 1; i >= 0; i--) {
     const { id, height } = ordered[i]
     const descendants = visibleChildren.get(id) ?? []
-    const childrenHeight = descendants.reduce((sum, child) => sum + subtreeHeights.get(child)! + verticalGap, 0) - verticalGap
-    childHeights.set(id, Math.max(0, childrenHeight))
+    const heightOf = (ids: string[]) => Math.max(0, ids.reduce((sum, child) => sum + subtreeHeights.get(child)! + verticalGap, 0) - verticalGap)
+    const childrenHeight = both && graph.nodes[id].parentId === null
+      ? Math.max(heightOf(descendants.filter(child => sides.get(child) === 'left')), heightOf(descendants.filter(child => sides.get(child) !== 'left')))
+      : heightOf(descendants)
     subtreeHeights.set(id, Math.max(height, childrenHeight))
   }
 
@@ -82,12 +100,24 @@ export function layoutGraph(graph: Graph, folded: ReadonlySet<string>, focus?: s
   for (const node of ordered) {
     const blockTop = blockTops.get(node.id)!
     const span = subtreeHeights.get(node.id)!
-    const baseX = columns[node.depth]
-    const baseY = blockTop + (span - node.height) / 2
-    let childTop = blockTop + (span - childHeights.get(node.id)!) / 2
-    for (const child of visibleChildren.get(node.id) ?? []) {
-      blockTops.set(child, childTop)
-      childTop += subtreeHeights.get(child)! + verticalGap
+    let baseX = columns[node.depth]
+    let baseY = blockTop + (span - node.height) / 2
+    if (down) {
+      ;[baseX, baseY] = [baseY, baseX]
+      ;[node.width, node.height] = [node.height, node.width]
+    } else if (node.direction === 'left') baseX = both ? widths[0] - baseX - node.width : -baseX - node.width
+    // Each side owns its vertical stack; the root spans the taller of the two.
+    const descendants = visibleChildren.get(node.id) ?? []
+    const groups = both && graph.nodes[node.id].parentId === null
+      ? [descendants.filter(child => sides.get(child) === 'left'), descendants.filter(child => sides.get(child) !== 'left')]
+      : [descendants]
+    for (const group of groups) {
+      const height = Math.max(0, group.reduce((sum, child) => sum + subtreeHeights.get(child)! + verticalGap, 0) - verticalGap)
+      let childTop = blockTop + (span - height) / 2
+      for (const child of group) {
+        blockTops.set(child, childTop)
+        childTop += subtreeHeights.get(child)! + verticalGap
+      }
     }
     const manual = graph.nodes[node.id].position
     const offset = manual ? { x: manual.x - baseX, y: manual.y - baseY }

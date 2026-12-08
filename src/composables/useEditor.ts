@@ -1,7 +1,7 @@
 import { readBackup } from '../graph/backup.ts'
 import { readView, saveView } from '../graph/viewState.ts'
 import { cancelDialogClose, dismissDialog } from './dialogMotion.ts'
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import GraphCanvas from '../components/GraphCanvas.vue'
 import type { Drop } from '../components/GraphCanvas.vue'
 import {
@@ -12,12 +12,14 @@ import {
   copyClipboardData, encodeBranch, pasteClipboard, readBrowserClipboard, readClipboardData, writeBrowserClipboard,
 } from '../graph/clipboard.ts'
 import type { BranchClipboard } from '../graph/clipboard.ts'
-import { exportJson, exportMarkdown, importMarkdown, readJson } from '../graph/formats.ts'
+import { exportMarkdown, importMarkdown } from '../graph/formats.ts'
 import { generateOutline } from '../graph/outline.ts'
 import { saveVersion } from '../graph/history.ts'
-import { renderPng, renderSvg } from '../graph/image.ts'
+import { runTask } from '../graph/tasks.ts'
+import type { ImageOptions } from '../graph/image.ts'
+import { fromTemplate } from '../graph/templates.ts'
 import { childrenOf, countDescendants, indexChildren, subtreeIds } from '../graph/model.ts'
-import type { Graph, Item } from '../graph/model.ts'
+import type { Graph, Item, LayoutDirection } from '../graph/model.ts'
 import { useKnowledgeIndex } from './useKnowledgeIndex.ts'
 import { incomingLinks, selectionRoots } from '../graph/knowledge.ts'
 import type { KnowledgeResult } from '../graph/knowledge.ts'
@@ -174,6 +176,12 @@ export function useEditor() {
   const aiPreview = shallowRef<Graph>()
   const model = ref('')
   const busy = ref(false)
+  const templateId = ref('blank')
+  const imageOptions = ref<ImageOptions>({ scale: 2, background: 'paper' })
+  const taskLabel = ref('')
+  let task: AbortController | undefined
+  function cancelTask(): void { task?.abort() }
+  onUnmounted(cancelTask)
   const issue = ref('')
 
   const selectedNode = computed(() => selected.value ? graph.value.nodes[selected.value] : undefined)
@@ -468,9 +476,44 @@ export function useEditor() {
     })
   }
 
-  function arrange(): void {
-    active.value?.edit(arrangeGraph)
+  // Folding changes only the view: hidden descendants remain in the document and exports.
+  // Keep the active branch visible after a layout or hierarchy expansion changes its bounds.
+  function recenterLayout(): void {
+    void nextTick(() => {
+      const id = selected.value ?? focus.value ?? Object.values(graph.value.nodes).find(node => node.parentId === null)?.id
+      if (id) canvas.value?.centerOn(id)
+    })
+  }
+
+  function browseLevel(level: number): void {
+    const rows = outlineOf(graph.value, new Set(), focus.value ?? undefined)
+    folded.value = new Set(level ? rows.filter(row => row.depth >= level - 1 && row.children).map(row => row.id) : [])
+    if (selected.value && !outlineOf(graph.value, folded.value, focus.value ?? undefined).some(row => row.id === selected.value)) select(null)
+    recenterLayout()
+    notify(level ? '已展开到第 ' + level + ' 层，可继续展开单个分支' : '已展开全部层级')
+  }
+
+  function arrange(direction?: LayoutDirection): void {
+    active.value?.edit(draft => { if (direction) draft.direction = direction; arrangeGraph(draft) })
+    recenterLayout()
     notify('整张图谱已重新排版')
+  }
+
+  // A side belongs to a root's direct child; descendants inherit it during layout.
+  const branchSideNode = computed(() => {
+    const node = selectedNode.value
+    return node?.parentId && graph.value.nodes[node.parentId]?.parentId === null ? node : undefined
+  })
+  function setBranchSide(side: 'left' | 'right' | 'auto'): void {
+    const node = branchSideNode.value
+    if (!node || graph.value.direction !== 'both') return
+    active.value?.edit(draft => {
+      if (side === 'auto') delete draft.nodes[node.id].side
+      else draft.nodes[node.id].side = side
+      arrangeGraph(draft)
+    })
+    recenterLayout()
+    notify('分支方向已更新，可撤销')
   }
 
   function duplicate(alias: boolean): void {
@@ -540,6 +583,7 @@ export function useEditor() {
     issue.value = ''
     value.value = next === 'rename' ? graph.value.title : ''
     aiPreview.value = undefined
+    if (next === 'new') templateId.value = 'blank'
     if (next === 'import') scope.value = 'graph'
     if (next === 'export') scope.value = selected.value ? 'branch' : 'graph'
     if (next === 'link') {
@@ -551,7 +595,7 @@ export function useEditor() {
   }
 
   function closePanel(): Promise<void> {
-    if (restoring.value || backingUp.value || (panel.value === 'deleteGraph' && busy.value)) return Promise.resolve()
+    if (restoring.value || backingUp.value || busy.value) return Promise.resolve()
     return dismissDialog(dialog.value, () => { panel.value = undefined; restorePreview.value = [] })
   }
 
@@ -606,14 +650,13 @@ export function useEditor() {
     const root = scope.value === 'branch' ? selected.value ?? undefined : undefined
     if (scope.value === 'branch' && !root) throw new Error('请先选择分支')
     const name = (root ? item.value?.title : graph.value.title)?.replace(/[<>:"/\\|?*]/g, '_') || '图谱'
-    const content = format.value === 'png' ? await renderPng(graph.value, root)
-      : format.value === 'svg' ? renderSvg(graph.value, root)
-      : new Blob([format.value === 'json' ? exportJson(graph.value, root) : exportMarkdown(graph.value, root)],
-        { type: format.value === 'json' ? 'application/json' : 'text/markdown;charset=utf-8' })
+    taskLabel.value = '正在后台生成导出文件…'
+    const extension = format.value
+    const content = await runTask('export', { graph: toRaw(graph.value), root, format: extension, options: toRaw(imageOptions.value) }, task?.signal)
     const url = URL.createObjectURL(content)
     const anchor = document.createElement('a')
     anchor.href = url
-    anchor.download = name + '.' + format.value
+    anchor.download = name + '.' + extension
     anchor.click()
     setTimeout(() => URL.revokeObjectURL(url), 2000)
   }
@@ -622,6 +665,8 @@ export function useEditor() {
     if (busy.value) return
     busy.value = true
     issue.value = ''
+    task = new AbortController()
+    taskLabel.value = ''
     try {
       if (panel.value === 'workspace') return
       if (panel.value === 'deleteGraph') {
@@ -630,12 +675,19 @@ export function useEditor() {
         notify('图谱已移入回收站')
         busy.value = false
       }
-      else if (panel.value === 'new') await workspace.create(value.value.trim() || '未命名图谱')
+      else if (panel.value === 'new') {
+        const title = value.value.trim() || '未命名图谱'
+        // Trim both names so surrounding whitespace cannot bypass duplicate validation.
+        if (library.value.some(entry => entry.title.trim() === title)) throw new Error('已存在同名图谱，请换一个名称')
+        await workspace.create(title, fromTemplate(templateId.value, title))
+      }
       else if (panel.value === 'rename') active.value?.edit((draft) => { draft.title = value.value.trim() || '未命名图谱' })
       else if (panel.value === 'import') {
         const text = value.value.replace(/^\uFEFF/, '').trim()
         const json = text.startsWith('{')
-        const source = json ? readJson(text) : importMarkdown(value.value)
+        taskLabel.value = '正在后台解析并校验图谱…'
+        const source = await runTask('import', { text }, task.signal)
+        taskLabel.value = '正在保存图谱…'
         if ((!json || scope.value === 'branch') && !Object.keys(source.nodes).length) throw new Error('导入内容里没有节点')
         if (scope.value === 'branch') active.value?.edit((draft) => copyGraphInto(source, draft, selected.value))
         else await workspace.create(source.title, source)
@@ -664,9 +716,10 @@ export function useEditor() {
         const preview = aiPreview.value
         active.value?.edit((draft) => copyGraphInto(preview, draft, selected.value))
       }
+      busy.value = false
       closePanel()
-    } catch (error) { issue.value = report(error) }
-    finally { busy.value = false }
+    } catch (error) { issue.value = error instanceof DOMException && error.name === 'AbortError' ? '任务已取消，原有数据未改变' : report(error) }
+    finally { busy.value = false; taskLabel.value = ''; task = undefined }
   }
 
   async function openGraph(id: string): Promise<void> {
@@ -683,7 +736,7 @@ export function useEditor() {
 
 
   return {
-    restorePreview, restoreSummary, confirmRestore, trashAction, selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, openCommands, jumpKnowledge,
+    branchSideNode, setBranchSide, browseLevel, templateId, imageOptions, taskLabel, cancelTask, restorePreview, restoreSummary, confirmRestore, trashAction, selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, openCommands, jumpKnowledge,
     workspace, active, graph, library, versions, loading, saveState,
     storageIssue, restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget, requestDeleteGraph, selected, focus, folded,
     descendantCounts, view, showLibrary, tag, linking, message,
