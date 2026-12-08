@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  ArrowDownToLine, ArrowUpFromLine, BookOpen, ChevronDown, Settings,
+  ArrowDownToLine, ArrowUpFromLine, BookOpen, ChevronDown, Settings, Search,
   Archive, History, Network, PanelLeft, Plus,
 } from '@lucide/vue'
 import GraphCanvas from './components/GraphCanvas.vue'
@@ -69,6 +69,7 @@ function reorderLibrary(id: string, targetId: string, after: boolean): void {
           </details>
         </div>
         <div class="top-actions">
+          <button class="quiet-button" type="button" title="搜索（Ctrl / ⌘ + K）" @click="editor.openCommands()"><Search :size="16" /> 搜索</button>
           <button class="quiet-button" type="button" @click="openPanel('import')"><ArrowUpFromLine :size="16" /> 导入</button>
           <button class="quiet-button" type="button" @click="openPanel('history')"><History :size="16" /> 历史</button>
           <button class="primary-button" type="button" @click="openPanel('export')"><ArrowDownToLine :size="16" /> 导出</button>

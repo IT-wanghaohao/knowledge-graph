@@ -3,7 +3,8 @@ import { onMounted, onUnmounted, ref, watch } from 'vue'
 import type { Edge, Node, Viewport } from '@xyflow/vue'
 
 const props = defineProps<{
-  nodes: Node<{ colors: { background: string; color: string } }>[]
+  direction?: 'right' | 'left' | 'down' | 'both'
+  nodes: Node<{ colors: { background: string; color: string }; sourcePosition?: string }>[]
   edges: Edge[]
   viewport: Viewport
   size: { width: number; height: number }
@@ -27,6 +28,7 @@ function paint(): void {
     ctx.scale(ratio, ratio)
     const { x, y, zoom } = props.viewport
     const points = new Map(props.nodes.map(node => [node.id, {
+      sourcePosition: node.data.sourcePosition,
       x: node.position.x * zoom + x, y: node.position.y * zoom + y,
       w: Math.max(3, (node.width ?? 160) * zoom), h: Math.max(2, (node.height ?? 40) * zoom),
     }]))
@@ -38,8 +40,14 @@ function paint(): void {
       if (!a || !b) continue
       if (Math.max(a.x + a.w, b.x + b.w) < 0 || Math.min(a.x, b.x) > width ||
         Math.max(a.y + a.h, b.y + b.h) < 0 || Math.min(a.y, b.y) > height) continue
-      ctx.moveTo(a.x + a.w, a.y + a.h / 2)
-      ctx.lineTo(b.x, b.y + b.h / 2)
+      if (props.direction === 'down') {
+        ctx.moveTo(a.x + a.w / 2, a.y + a.h)
+        ctx.lineTo(b.x + b.w / 2, b.y)
+      } else {
+        const left = props.direction === 'left' || (props.direction === 'both' && (edge.sourceHandle === 'left' || a.sourcePosition === 'left'))
+        ctx.moveTo(a.x + (left ? 0 : a.w), a.y + a.h / 2)
+        ctx.lineTo(b.x + (left ? b.w : 0), b.y + b.h / 2)
+      }
     }
     ctx.stroke()
     for (const node of props.nodes) {

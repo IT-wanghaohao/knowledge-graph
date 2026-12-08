@@ -68,6 +68,12 @@ function readItem(value: Record<string, unknown>): Item {
       item[field] = color
     }
   }
+  // Only embedded raster images are allowed; remote URLs and active SVG are rejected.
+  if (value.image !== undefined) {
+    const image = string(value.image)
+    if (image.length > 1_500_000 || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/]+={0,2}$/.test(image)) throw new Error('节点图片格式无效或超过 1 MB')
+    item.image = image
+  }
   if (value.icon !== undefined) {
     if (!nodeIcons.includes(string(value.icon))) throw new Error('节点图标不支持')
     item.icon = string(value.icon)
@@ -87,6 +93,10 @@ function readPlacement(value: Record<string, unknown>): Placement {
   const node: Placement = {
     id: identifier(value.id), itemId: identifier(value.itemId),
     parentId: value.parentId === null ? null : identifier(value.parentId), order: finite(value.order),
+  }
+  if (value.side !== undefined) {
+    if (value.side !== 'left' && value.side !== 'right') throw new Error('分支方向不支持')
+    node.side = value.side
   }
   if (value.position !== undefined) {
     const position = record(value.position)
@@ -108,6 +118,10 @@ export function readJson(text: string): Graph {
   const graph: Graph = {
     version: 1, id: identifier(data.id), title: string(data.title),
     items: collection(data.items, readItem), nodes: collection(data.nodes, readPlacement), edges: collection(data.edges, readRelation),
+  }
+  if (data.direction !== undefined) {
+    if (!['right', 'left', 'down', 'both'].includes(string(data.direction))) throw new Error('排版方向不支持')
+    graph.direction = data.direction as Graph['direction']
   }
   for (const node of Object.values(graph.nodes)) {
     if (!Object.hasOwn(graph.items, node.itemId)) throw new Error('节点引用缺失的内容')

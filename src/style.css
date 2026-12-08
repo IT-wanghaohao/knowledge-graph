@@ -400,3 +400,33 @@ kbd { display: inline-block; border: 1px solid var(--border); background: var(--
 @media (max-width: 600px) {
   .workspace-backup-trigger span { display: none; }
 }
+
+/* Dense graph controls stay compact; previews reserve space to avoid layout jumps. */
+/* Match the adjacent toolbar buttons instead of inheriting the generic menu spacing. */
+.browse-menu > summary { padding: 5px 9px; border-radius: 7px; font: inherit; transition: background-color 120ms ease, color 120ms ease; }
+.browse-panel { width: 230px; padding: 14px; display: grid; gap: 12px; }
+.browse-panel label { display: grid; gap: 7px; }
+.browse-panel small, .image-field small { color: var(--muted, #787080); line-height: 1.6; }
+.level-buttons { display: flex; gap: 4px; }
+.level-buttons button { flex: 1; justify-content: center; padding: 7px 5px; }
+.template-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 16px 0; }
+.template-grid button { display: grid; text-align: left; gap: 7px; padding: 16px; border: 1px solid #e2dbea; border-radius: 12px; background: #faf9fc; color: #473856; transition: background .16s, border-color .16s; }
+.template-grid button.selected { background: #f0eafa; border-color: #9c80ca; }
+.template-grid small { color: #7b7087; line-height: 1.6; }
+.image-field { display: grid; gap: 10px; }
+.image-field img { max-width: 100%; max-height: 180px; object-fit: contain; border-radius: 8px; }
+.map-card.has-image { padding-top: 120px; }
+.node-image { position: absolute; top: 8px; left: 12px; width: calc(100% - 24px); height: 108px; object-fit: contain; border-radius: 7px; pointer-events: none; }
+.export-options { display: grid; gap: 14px; }
+.export-estimate { padding: 14px; border-radius: 12px; background: #f4f0fa; font-size: 13px; line-height: 1.7; }
+.export-estimate p { margin: 6px 0 0; }
+.task-progress { display: flex; align-items: center; gap: 10px; margin-top: 14px; font-size: 13px; }
+.task-progress progress { width: 70px; accent-color: #8566be; }
+.canvas-task { position: absolute; top: 12px; left: 50%; transform: translateX(-50%); z-index: 10; background: #fff; border: 1px solid #e5deef; box-shadow: 0 4px 16px #39245a12; border-radius: 20px; padding: 8px 16px; font-size: 13px; }
+
+/* Disabled fields preserve task inputs while leaving cancellation available. */
+.dialog-fields { border: 0; padding: 0; margin: 0; min-width: 0; }
+
+/* Anchor the layer menu outside the horizontally scrolling toolbar row. */
+.browse-menu { position: static; }
+.browse-panel { top: calc(100% + 4px); left: min(280px, calc(100% - 250px)); }

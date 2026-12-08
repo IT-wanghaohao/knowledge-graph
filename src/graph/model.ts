@@ -5,6 +5,7 @@ export interface Item {
   note: string
   url: string
   tags: string[]
+  image?: string
   background?: string
   textColor?: string
   icon?: string
@@ -17,6 +18,7 @@ export interface Placement {
   itemId: string
   parentId: string | null
   order: number
+  side?: 'left' | 'right'
   position?: { x: number; y: number }
 }
 
@@ -27,7 +29,10 @@ export interface Relation {
   label: string
 }
 
+export type LayoutDirection = 'right' | 'left' | 'down' | 'both'
+
 export interface Graph {
+  direction?: LayoutDirection
   version: 1
   id: string
   title: string

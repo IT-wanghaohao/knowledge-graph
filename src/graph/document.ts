@@ -78,14 +78,17 @@ export class GraphDocument {
 
   read(): Graph {
     const graph = createGraph(this.meta.get('title'), this.id)
+    const direction = this.meta.get('direction')
+    if (direction === 'right' || direction === 'left' || direction === 'down' || direction === 'both') graph.direction = direction
     for (const [id, data] of this.nodes) {
       if (!(data instanceof Y.Map)) continue
-      const { itemId, location, position } = data.toJSON() as {
-        itemId: string; location?: Pick<Placement, 'parentId' | 'order'>; position?: Placement['position']
+      const { itemId, location, position, side } = data.toJSON() as {
+        itemId: string; location?: Pick<Placement, 'parentId' | 'order'>; position?: Placement['position']; side?: Placement['side']
       }
       const item = this.items.get(itemId)
       if (!(item instanceof Y.Map) || !location) continue
       const node: Placement = { id, itemId, parentId: location.parentId, order: location.order }
+      if (side === 'left' || side === 'right') node.side = side
       if (position) node.position = { ...position }
       graph.nodes[id] = node
       if (!graph.items[itemId]) {
@@ -109,6 +112,10 @@ export class GraphDocument {
     const result = operation(after)
     this.ydoc.transact(() => {
       if (before.title !== after.title) this.meta.set('title', after.title)
+      if (before.direction !== after.direction) {
+        if (after.direction) this.meta.set('direction', after.direction)
+        else this.meta.delete('direction')
+      }
       syncEntities(this.items, before.items, after.items, true)
       syncEntities(this.nodes, before.nodes, after.nodes)
       syncEntities(this.edges, before.edges, after.edges)

@@ -149,7 +149,7 @@ export function useWorkspace() {
       doc.edit((draft) => {
         draft.title = title
         if (source && id === source.id) Object.assign(draft, structuredClone(source), { title })
-        else if (source) copyGraphInto(source, draft)
+        else if (source) { draft.direction = source.direction; copyGraphInto(source, draft) }
       })
       doc.undo.clear()
     })

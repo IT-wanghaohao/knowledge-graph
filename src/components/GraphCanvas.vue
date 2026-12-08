@@ -1,10 +1,12 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, toRaw, watch } from 'vue'
 import { Background, BaseEdge, Handle, Position, VueFlow, getBezierPath, getNodesBounds, setupVueFlow } from '@xyflow/vue'
 import type { Edge, Node, NodeChangeset, NodeDragEvent, NodeMouseEvent, XYPosition } from '@xyflow/vue'
 import { ChevronDown, ChevronRight, LocateFixed, Minus, Plus, X } from '@lucide/vue'
 import { canInsertOnEdge, canMove } from '../graph/edit.ts'
 import { layoutGraph } from '../graph/layout.ts'
+import type { PositionedNode } from '../graph/layout.ts'
+import { runTask } from '../graph/tasks.ts'
 import type { CanvasPreferences } from '../composables/usePreferences.ts'
 import { nodeColors, hierarchyDepths } from '../graph/appearance.ts'
 import type { Item } from '../graph/model.ts'
@@ -21,7 +23,7 @@ export type Drop =
   | { kind: 'child' | 'insert' | 'invalid' | 'before' | 'after'; id: string }
   | { kind: 'free'; from: XYPosition; position: XYPosition }
 
-type Card = Node<{ item: Item; colors: { background: string; color: string }; title: string; tone: number; depth: number; count: number; folded: boolean }, 'card'>
+type Card = Node<{ targetPosition: Position; sourcePosition: Position; dual: boolean; item: Item; colors: { background: string; color: string }; title: string; tone: number; depth: number; count: number; folded: boolean }, 'card'>
 const props = defineProps<{
   preferences: CanvasPreferences
   graph: Graph
@@ -87,27 +89,54 @@ function applyNodeChanges(changes: NodeChangeset<Card>): void {
   })
 }
 
-const layout = computed(() => layoutGraph(props.graph, props.folded, props.focus ?? undefined))
+const layout = shallowRef<PositionedNode[]>([])
+const layoutBusy = ref(false)
+const layoutError = ref('')
+let layoutJob: AbortController | undefined
+// Only the latest layout can commit; small edits retain the immediate synchronous path.
+watch(() => [props.graph, props.folded, props.focus], async () => {
+  layoutJob?.abort()
+  const job = new AbortController()
+  layoutJob = job
+  layoutError.value = ''
+  const source = toRaw(props.graph)
+  layoutBusy.value = Object.keys(source.nodes).length > 1500
+  try {
+    const next = layoutBusy.value
+      ? await runTask('layout', { graph: source, folded: [...props.folded], focus: props.focus ?? undefined }, job.signal)
+      : layoutGraph(source, props.folded, props.focus ?? undefined)
+    if (!job.signal.aborted) layout.value = next
+  } catch (error) {
+    if (!job.signal.aborted) layoutError.value = error instanceof Error ? error.message : '排版失败'
+  } finally { if (!job.signal.aborted) layoutBusy.value = false }
+}, { immediate: true })
+onUnmounted(() => layoutJob?.abort())
 // Layout starts at the first root, or the focused branch root when focus is active.
 const locateTarget = computed(() => props.selected ?? layout.value[0]?.id)
 const depths = computed(() => hierarchyDepths(props.graph))
 const targetNodes = computed<Card[]>(() => {
   const tones = new Map<string, number>()
   let branch = 0
-  return layout.value.map((entry) => {
+  return layout.value.filter(entry => props.graph.nodes[entry.id]).map((entry) => {
     const node = props.graph.nodes[entry.id]
     const tone = entry.depth <= 1 ? branch++ % 4 : (tones.get(entry.parentId ?? '') ?? 0)
     tones.set(entry.id, tone)
+    const down = entry.direction === 'down', left = entry.direction === 'left'
+    const targetPosition = down ? Position.Top : left ? Position.Right : Position.Left
+    const sourcePosition = down ? Position.Bottom : left ? Position.Left : Position.Right
+    const dual = props.graph.direction === 'both' && node.parentId === null
     return {
       id: entry.id, type: 'card', position: entry.position, selectable: false,
       // Vue Flow can show the editor on its first render with the known card dimensions.
       width: entry.width, height: entry.height,
       // Culled endpoints still need handle geometry to draw edges crossing the viewport.
       handles: [
-        { type: 'target', position: Position.Left, x: -3, y: entry.height / 2 - 3, width: 6, height: 6 },
-        { type: 'source', position: Position.Right, x: entry.width - 3, y: entry.height / 2 - 3, width: 6, height: 6 },
+        { type: 'target', position: targetPosition, x: down ? entry.width / 2 - 3 : left ? entry.width - 3 : -3, y: down ? -3 : entry.height / 2 - 3, width: 6, height: 6 },
+        { type: 'source', position: sourcePosition, x: down ? entry.width / 2 - 3 : left ? -3 : entry.width - 3, y: down ? entry.height - 3 : entry.height / 2 - 3, width: 6, height: 6 },
+        ...(dual ? [{ id: 'left', type: 'source' as const, position: Position.Left, x: -3, y: entry.height / 2 - 3, width: 6, height: 6 }] : []),
       ],
       data: {
+        targetPosition, sourcePosition, dual,
         item: props.graph.items[node.itemId], colors: nodeColors(props.graph.items[node.itemId], depths.value.get(entry.id) ?? 0),
         title: props.graph.items[node.itemId].title, tone, depth: entry.depth,
         count: props.descendantCounts.get(entry.id) ?? 0, folded: props.folded.has(entry.id),
@@ -119,9 +148,10 @@ const targetNodes = computed<Card[]>(() => {
 const edges = computed<Edge[]>(() => {
   const visible = edgeMembers.value
   const hierarchy: Edge[] = []
+  const directions = new Map(layout.value.map(node => [node.id, node.direction]))
   for (const id of visible) {
     const parent = props.graph.nodes[id]?.parentId
-    if (parent && visible.has(parent)) hierarchy.push({ id: 'tree:' + id, source: parent, target: id, type: 'tree' })
+    if (parent && visible.has(parent)) hierarchy.push({ id: 'tree:' + id, source: parent, target: id, type: 'tree', sourceHandle: props.graph.direction === 'both' && props.graph.nodes[parent]?.parentId === null && directions.get(id) === 'left' ? 'left' : undefined })
   }
   const relations = Object.values(props.graph.edges)
     .filter((edge) => visible.has(edge.source) && visible.has(edge.target))
@@ -432,6 +462,8 @@ function contextNode({ node, event }: NodeMouseEvent): void {
 }
 
 function editTitle(id: string, revealEditor = false): void {
+  // New nodes need their worker-computed position before the inline editor opens.
+  if (layoutBusy.value) { pendingEditor = { id, reveal: revealEditor }; return }
   const node = props.graph.nodes[id]
   if (!node || editing.value === id) return
   if (editing.value) finishTitle(true)
@@ -485,7 +517,15 @@ function centerAt(point: XYPosition, zoom: number, duration: number): void {
   void flow.setCenter(point.x, point.y, { zoom, duration: distant ? 0 : motionDuration(duration) })
 }
 
+let pendingCenter: { id: string; duration: number; zoom: number } | undefined
+let pendingEditor: { id: string; reveal: boolean } | undefined
+watch(layout, async () => {
+  await nextTick()
+  if (pendingCenter) { const target = pendingCenter; pendingCenter = undefined; centerOn(target.id, target) }
+  if (pendingEditor) { const target = pendingEditor; pendingEditor = undefined; editTitle(target.id, target.reveal) }
+}, { flush: 'post' })
 function centerOn(id: string, { duration = 200, zoom = 1 } = {}): void {
+  if (layoutBusy.value) { pendingCenter = { id, duration, zoom }; return }
   const node = layout.value.find((entry) => entry.id === id)
   if (node) centerAt({ x: node.position.x + node.width / 2, y: node.position.y + node.height / 2 }, zoom, duration)
 }
@@ -493,6 +533,7 @@ function centerOn(id: string, { duration = 200, zoom = 1 } = {}): void {
 async function toggleFold(id: string): Promise<void> {
   emit('fold', id)
   await nextTick()
+  if (layoutBusy.value) { centerOn(id, { zoom: flow.viewport.value.zoom }); return }
   const node = layout.value.find((entry) => entry.id === id)
   if (!node || !canvas.value) return
   const { x, y, zoom } = flow.viewport.value
@@ -531,6 +572,7 @@ defineExpose({ centerOn, editTitle, toggleFold })
 <template>
   <div ref="canvas" :class="{ 'compact-nodes': flow.viewport.value.zoom < 0.45, 'large-graph': nodes.length > 1000, 'branch-dragging': dragging !== null }" class="canvas-stage" @pointerdown.capture="startMarquee" @dblclick.capture="openOverview" :style="{ backgroundColor: preferences.color, backgroundImage: preferences.image ? `url(${preferences.image})` : undefined }" aria-label="图谱画布">
     <div v-if="marquee" class="selection-marquee" :style="marqueeStyle" />
+    <div v-if="layoutBusy || layoutError" class="canvas-task" role="status">{{ layoutError || '正在后台计算排版…' }}</div>
     <VueFlow
       :nodes="rendered.nodes" :edges="rendered.edges" :min-zoom="minZoom" :max-zoom="2.5"
       :node-drag-threshold="4" :nodes-connectable="false" :delete-key-code="null"
@@ -549,14 +591,15 @@ defineExpose({ centerOn, editTitle, toggleFold })
           class="map-card" :style="data.colors" tabindex="-1" :data-placement="id" :data-tone="data.tone"
           @dblclick.stop.prevent="editTitle(id)"
           :class="{
-            root: data.depth === 0, leaf: data.depth > 1, selected: selection.has(id),
+            'has-image': !!data.item.image, root: data.depth === 0, leaf: data.depth > 1, selected: selection.has(id),
             matched: highlighted.has(id), 'drop-node': drop?.kind === 'child' && drop.id === id,
             'drop-invalid': drop?.kind === 'invalid' && drop.id === id,
             'drop-before': drop?.kind === 'before' && drop.id === id,
             'drop-after': drop?.kind === 'after' && drop.id === id,
           }"
         >
-          <Handle type="target" :position="Position.Left" />
+          <Handle type="target" :position="data.targetPosition" />
+          <img v-if="data.item.image" class="node-image" :src="data.item.image" alt="节点图片" draggable="false" loading="lazy">
           <span v-if="editing !== id && data.item.icon" class="node-symbol" aria-hidden="true">{{ data.item.icon }}</span>
           <span v-else-if="editing !== id && !data.item.status" class="node-mark" aria-hidden="true" />
           <NodeStatus v-if="editing !== id && data.item.status" :status="data.item.status" @change="emit('status', data.item.id, $event)" />
@@ -575,7 +618,8 @@ defineExpose({ centerOn, editTitle, toggleFold })
             <ChevronDown v-else :size="13" />
             <span v-if="data.folded">{{ data.count }}</span>
           </button>
-          <Handle type="source" :position="Position.Right" />
+          <Handle type="source" :position="data.sourcePosition" />
+          <Handle v-if="data.dual" id="left" type="source" :position="Position.Left" />
         </div>
       </template>
       <template #edge-tree="edge">
@@ -593,7 +637,7 @@ defineExpose({ centerOn, editTitle, toggleFold })
       </template>
 
     </VueFlow>
-    <GraphOverview v-if="overview" :nodes="nodes" :edges="edges" :viewport="flow.viewport.value" :size="canvasSize" :selection="selection" :highlighted="highlighted" />
+    <GraphOverview :direction="graph.direction" v-if="overview" :nodes="nodes" :edges="edges" :viewport="flow.viewport.value" :size="canvasSize" :selection="selection" :highlighted="highlighted" />
     <div v-if="overview" class="overview-hint" role="status">全局概览 · 双击节点放大，滚轮缩放</div>
     <CanvasOverview v-if="minimap" :nodes="nodes" :viewport="flow.viewport.value" :size="canvasSize" @navigate="point => centerAt(point, flow.viewport.value.zoom, 180)" />
     <div v-if="dragging && drop && drop.kind !== 'free'" class="drop-feedback" role="status">

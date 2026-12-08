@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, reactive, watch } from 'vue'
 import { CircleDot, Copy, ExternalLink, Focus, Link2, Unlink, Trash2, X } from '@lucide/vue'
+import NodeImage from './NodeImage.vue'
 import type { KnowledgeResult } from '../graph/knowledge.ts'
 import type { Item, Relation } from '../graph/model.ts'
 
@@ -93,6 +94,7 @@ function safeLink(url: string): string | undefined {
     <div class="details-body">
       <label>标题 <textarea id="node-title" :rows="/[\r\n]/.test(draft.title) ? 2 : 1"
         :value="draft.title" @input="input('title', $event)" @blur="finish" /></label>
+      <NodeImage :key="item.id" :image="item.image" @change="emit('change', item.id, { image: $event })" />
       <label>备注 <textarea :value="draft.note" rows="5" placeholder="记录这个节点的想法…" @input="input('note', $event)" @blur="finish" /></label>
       <label>来源链接
         <input type="url" placeholder="https://" :value="draft.url" @input="input('url', $event)" @blur="finish">
