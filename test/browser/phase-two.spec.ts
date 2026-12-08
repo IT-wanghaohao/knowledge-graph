@@ -11,8 +11,8 @@ async function importGraph(page: Page, graph: Graph): Promise<void> {
   await expect(page.getByRole('dialog')).toBeHidden()
 }
 
-// Confirm deletion through the UI and verify that removed databases do not return after reload.
-test('deleting graphs confirms the target, removes persisted data and handles the last graph', async ({ page }) => {
+// Confirm deletion through the UI and verify that trashed documents stay hidden after reload.
+test('deleting graphs confirms the target, moves to trash and handles the last graph', async ({ page }) => {
   await page.goto('/')
   await importGraph(page, createGraph('保留图谱'))
   const rows = page.locator('.library-open')
@@ -30,7 +30,7 @@ test('deleting graphs confirms the target, removes persisted data and handles th
   await expect(rows.first()).toHaveAttribute('aria-current', 'page')
   await page.reload()
   await expect(rows).toHaveText(['保留图谱'])
-  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).filter(db => db.name?.startsWith('knowledge-graph:')).length)).toBe(1)
+  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).filter(db => db.name?.startsWith('knowledge-graph:')).length)).toBe(2)
   // Deleting the active graph opens a survivor; deleting the last graph creates an empty replacement.
   await importGraph(page, createGraph('待删除图谱'))
   await page.locator('.library-row').filter({ has: page.getByRole('button', { name: '待删除图谱', exact: true }) }).hover()
@@ -48,6 +48,32 @@ test('deleting graphs confirms the target, removes persisted data and handles th
   await expect(page.getByText('0 个节点 · 0 条关系', { exact: true })).toBeVisible()
   await page.reload()
   await expect(rows).toHaveText(['未命名图谱'])
+  await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).filter(db => db.name?.startsWith('knowledge-graph:')).length)).toBe(4)
+})
+
+// Recovering preserves the original document; permanent removal only affects trash.
+test('trash restores original content and supports explicit permanent deletion', async ({ page }) => {
+  await page.goto('/')
+  await page.locator('.library-row').first().hover()
+  await page.getByRole('button', { name: '删除图谱：我的知识花园', exact: true }).click()
+  await page.getByRole('button', { name: '确认删除', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.getByRole('button', { name: '工作区备份与恢复', exact: true }).click()
+  const trash = page.locator('.trash-list li').filter({ hasText: '我的知识花园' })
+  await trash.getByRole('button', { name: '恢复', exact: true }).click()
+  await expect(page.locator('.library-open')).toHaveCount(2)
+  await page.getByRole('button', { name: '关闭', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.locator('.library-open').filter({ hasText: '我的知识花园' }).click()
+  await expect(page.getByText('9 个节点 · 0 条关系', { exact: true })).toBeVisible()
+  await page.locator('.library-row').filter({ hasText: '我的知识花园' }).hover()
+  await page.getByRole('button', { name: '删除图谱：我的知识花园', exact: true }).click()
+  await page.getByRole('button', { name: '确认删除', exact: true }).click()
+  await expect(page.getByRole('dialog')).toBeHidden()
+  await page.getByRole('button', { name: '工作区备份与恢复', exact: true }).click()
+  await trash.getByRole('button', { name: '彻底删除', exact: true }).click()
+  await trash.getByRole('button', { name: '确认永久删除', exact: true }).click()
+  await expect(trash).toHaveCount(0)
   await expect.poll(() => page.evaluate(async () => (await indexedDB.databases()).filter(db => db.name?.startsWith('knowledge-graph:')).length)).toBe(1)
 })
 

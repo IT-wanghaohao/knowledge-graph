@@ -33,7 +33,7 @@ type Field = keyof typeof draft
 const pending: Partial<typeof draft> = {}
 let editing: Field | undefined
 let saveTimer: ReturnType<typeof setTimeout> | undefined
-const itemId = props.item.id
+let itemId = props.item.id
 
 // Keep the input stable while typing and flush before leaving the field or page.
 function save(): void {
@@ -58,6 +58,12 @@ function finish(): void {
 }
 
 watch(() => props.item, (item) => {
+  // The panel is reused across selections; flush the old draft before changing its target.
+  if (item.id !== itemId) {
+    save()
+    editing = undefined
+    itemId = item.id
+  }
   const next = { ...item, tags: item.tags.join('，') }
   for (const field of Object.keys(draft) as Field[]) {
     if (editing !== field) draft[field] = next[field]

@@ -1,3 +1,5 @@
+import { readBackup } from '../graph/backup.ts'
+import { readView, saveView } from '../graph/viewState.ts'
 import { cancelDialogClose, dismissDialog } from './dialogMotion.ts'
 import { computed, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import GraphCanvas from '../components/GraphCanvas.vue'
@@ -28,6 +30,28 @@ export function useEditor() {
   const { active, graph, library, versions, loading, saveState, storageIssue } = workspace
   const restoring = ref(false)
   const backingUp = ref(false)
+  const restorePreview = shallowRef<Graph[]>([])
+  const restoreSummary = computed(() => restorePreview.value.map(graph => ({ id: graph.id, title: graph.title, nodes: Object.keys(graph.nodes).length, edges: Object.keys(graph.edges).length })))
+  /** Only confirmation writes the validated preview into the workspace. */
+  async function confirmRestore(): Promise<void> {
+    if (restoring.value || !restorePreview.value.length) return
+    restoring.value = true
+    const pending = restorePreview.value
+    restorePreview.value = []
+    try { await workspace.restore(pending); notify('工作区已恢复为副本，原有图谱保留') }
+    catch (error) { notify('恢复未完成：' + report(error) + '。已恢复的图谱会保留。') }
+    finally { restoring.value = false }
+  }
+  async function trashAction(id: string, permanent = false): Promise<void> {
+    if (busy.value) return
+    busy.value = true
+    try {
+      if (permanent) await workspace.purge(id)
+      else workspace.recover(id)
+      notify(permanent ? '图谱已彻底删除' : '图谱已恢复')
+    } catch (error) { issue.value = report(error) }
+    finally { busy.value = false }
+  }
   const deleteTarget = ref<{ id: string; title: string }>()
 
   function requestDeleteGraph(id: string): void {
@@ -42,7 +66,7 @@ export function useEditor() {
     if (backingUp.value || restoring.value) return
     backingUp.value = true
     try {
-      const url = URL.createObjectURL(new Blob([await workspace.backup()], { type: 'application/json' }))
+      const url = URL.createObjectURL(await workspace.backup())
       const anchor = document.createElement('a')
       anchor.href = url
       anchor.download = '知枝工作区备份.json'
@@ -58,9 +82,9 @@ export function useEditor() {
     if (!file || restoring.value || backingUp.value) return
     restoring.value = true
     try {
-      await workspace.restore(await file.text())
-      notify('工作区已恢复为副本，原有图谱保留')
-    } catch (error) { notify('恢复未完成：' + report(error) + '。已恢复的图谱会保留。') }
+      restorePreview.value = []
+      restorePreview.value = readBackup(await file.text())
+    } catch (error) { notify('备份读取失败：' + report(error)) }
     finally { restoring.value = false; input.value = '' }
   }
   const selected = ref<string | null>(null)
@@ -211,15 +235,25 @@ export function useEditor() {
     return error instanceof Error ? error.message : '操作失败，请重试'
   }
 
+  let viewGraphId = ''
   watch(active, () => {
-    selected.value = null
-    selection.value = new Set()
-    focus.value = null
-    folded.value = new Set()
+    viewGraphId = ''
+    const saved = readView(graph.value.id)
+    // A new view starts at the root; an explicitly cleared selection stays cleared.
+    selected.value = saved.selected === undefined ? childrenOf(graph.value, null)[0]?.id ?? null
+      : saved.selected && graph.value.nodes[saved.selected] ? saved.selected : null
+    selection.value = new Set(selected.value ? [selected.value] : [])
+    focus.value = saved.focus && graph.value.nodes[saved.focus] ? saved.focus : null
+    folded.value = new Set(Array.isArray(saved.folded) ? saved.folded.filter(id => graph.value.nodes[id]) : [])
+    view.value = saved.view === 'outline' ? 'outline' : 'canvas'
+    viewGraphId = graph.value.id
     linking.value = null
     tag.value = ''
     closeNodeMenu()
   })
+  watch([selected, folded, focus, view], () => {
+    if (viewGraphId === graph.value.id) saveView(viewGraphId, { selected: selected.value, folded: [...folded.value], focus: focus.value, view: view.value })
+  }, { flush: 'post' })
   watch(graph, (current) => {
     selection.value = new Set([...selection.value].filter(id => current.nodes[id]))
     if (selected.value && !current.nodes[selected.value]) selected.value = null
@@ -229,7 +263,6 @@ export function useEditor() {
   onMounted(async () => {
     try {
       await workspace.start()
-      selected.value = childrenOf(graph.value, null)[0]?.id ?? null
     } catch (error) { notify(report(error)) }
     window.addEventListener('keydown', shortcuts)
     window.addEventListener('copy', copyOrCutEvent)
@@ -519,7 +552,7 @@ export function useEditor() {
 
   function closePanel(): Promise<void> {
     if (restoring.value || backingUp.value || (panel.value === 'deleteGraph' && busy.value)) return Promise.resolve()
-    return dismissDialog(dialog.value, () => { panel.value = undefined })
+    return dismissDialog(dialog.value, () => { panel.value = undefined; restorePreview.value = [] })
   }
 
   function editRelation(id: string): void {
@@ -594,7 +627,7 @@ export function useEditor() {
       if (panel.value === 'deleteGraph') {
         if (!deleteTarget.value) return
         await workspace.remove(deleteTarget.value.id)
-        notify('图谱已删除')
+        notify('图谱已移入回收站')
         busy.value = false
       }
       else if (panel.value === 'new') await workspace.create(value.value.trim() || '未命名图谱')
@@ -650,7 +683,7 @@ export function useEditor() {
 
 
   return {
-    selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, openCommands, jumpKnowledge,
+    restorePreview, restoreSummary, confirmRestore, trashAction, selection, selectMany, moveMany, batchTags, batchDelete, knowledge, backlinks, commandOpen, openCommands, jumpKnowledge,
     workspace, active, graph, library, versions, loading, saveState,
     storageIssue, restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget, requestDeleteGraph, selected, focus, folded,
     descendantCounts, view, showLibrary, tag, linking, message,

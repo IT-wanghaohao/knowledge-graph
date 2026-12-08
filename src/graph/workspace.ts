@@ -4,7 +4,7 @@ import { copyGraphInto } from './edit.ts'
 import { listVersions, saveVersion } from './history.ts'
 import { readBackup, restoreCopies } from './backup.ts'
 import type { SaveState } from './storage.ts'
-import { loadLibrary, saveLibrary, seedExample } from './library.ts'
+import { libraryKey, loadLibrary, saveLibrary, seedExample } from './library.ts'
 import type { LibraryEntry } from './library.ts'
 import { createGraph } from './model.ts'
 import type { Graph } from './model.ts'
@@ -14,6 +14,22 @@ export function useWorkspace() {
   const active = shallowRef<GraphDocument>()
   const graph = shallowRef(createGraph())
   const library = ref<LibraryEntry[]>([])
+  const trash = ref<LibraryEntry[]>([])
+  const changes = typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel('knowledge-graph:workspace') : undefined
+  if (changes) changes.onmessage = ({ data }) => window.dispatchEvent(new CustomEvent('knowledge-graph:changed', { detail: data.id }))
+  // Index changes affect the sidebar, but another window's viewport stays independent.
+  const syncLibrary = async (event: StorageEvent) => {
+    if (event.key !== libraryKey) return
+    try {
+      library.value = loadLibrary()
+      trash.value = loadLibrary(true).filter(entry => entry.deletedAt)
+      if (active.value && !library.value.some(entry => entry.id === active.value!.id)) {
+        if (library.value[0]) await open(library.value[0].id)
+        else await create('未命名图谱')
+      }
+    } catch { storageIssue.value = '多窗口同步失败，请重试' }
+  }
+  window.addEventListener('storage', syncLibrary)
   const versions = shallowRef<ReturnType<typeof listVersions>>([])
   const loading = ref(true)
   const saveState = ref<SaveState>('saved')
@@ -93,6 +109,8 @@ export function useWorkspace() {
           if ([...changed.keys()].some(type => (type as unknown) !== versionMap)) {
             dirty = true
             refresh()
+            // Publish invalidation only after IndexedDB commits, so closed-graph searches read fresh data.
+            queueMicrotask(() => { void doc.flush().then(() => changes?.postMessage({ id })).catch(() => {}) })
           }
           if ([...changed.keys()].some(type => (type as unknown) === versionMap)) versions.value = listVersions(doc)
         }
@@ -114,7 +132,7 @@ export function useWorkspace() {
   }
 
   async function start(): Promise<void> {
-    try { library.value = loadLibrary() }
+    try { library.value = loadLibrary(); trash.value = loadLibrary(true).filter(entry => entry.deletedAt) }
     catch { storageIssue.value = '图谱索引无法读取，请修复索引以找回本地图谱'; loading.value = false; return }
     // Recency chooses the startup document independently of the manually ordered index.
     if (library.value.length) await open(library.value.reduce((latest, entry) => entry.openedAt > latest.openedAt ? entry : latest).id)
@@ -125,7 +143,8 @@ export function useWorkspace() {
   }
 
   async function create(title: string, source?: Graph): Promise<void> {
-    const id = source && !library.value.some((entry) => entry.id === source.id) ? source.id : crypto.randomUUID()
+    // Imported IDs must not overwrite a document retained in the recycle bin.
+    const id = source && !loadLibrary(true).some((entry) => entry.id === source.id) ? source.id : crypto.randomUUID()
     await open(id, (doc) => {
       doc.edit((draft) => {
         draft.title = title
@@ -147,31 +166,40 @@ export function useWorkspace() {
     }
   }
 
-  /** Release the active database before deleting it; persist the index first and roll it back on failure. */
+  /** Soft deletion preserves IDs and history; one index write moves an entry to trash. */
   async function remove(id: string): Promise<void> {
-    if (!library.value.some(entry => entry.id === id)) return
+    const entry = library.value.find(entry => entry.id === id)
+    if (!entry) return
     if (active.value?.id === id) {
       const next = library.value.find(entry => entry.id !== id)
       if (next) await open(next.id)
       else await create('未命名图谱')
     }
-    const previous = library.value
-    const remaining = previous.filter(entry => entry.id !== id)
-    saveLibrary(remaining)
-    try {
-      await new Promise<void>((resolve, reject) => {
-        const request = indexedDB.deleteDatabase('knowledge-graph:' + id)
-        request.onsuccess = () => resolve()
-        request.onerror = () => reject(request.error ?? new Error('图谱删除失败'))
-        // A blocked delete cannot be cancelled; keep it pending until other connections close.
-        request.onblocked = () => { storageIssue.value = '删除正在等待其他窗口释放图谱，请关闭其他窗口' }
-      })
-      library.value = remaining
-      storageIssue.value = ''
-    } catch (error) {
-      saveLibrary(previous)
-      throw error
-    }
+    saveLibrary(library.value.map(candidate => candidate.id === id ? { ...candidate, deletedAt: Date.now() } : candidate))
+    library.value = loadLibrary()
+    trash.value = loadLibrary(true).filter(entry => entry.deletedAt)
+  }
+
+  function recover(id: string): void {
+    const entry = trash.value.find(entry => entry.id === id)
+    if (!entry) return
+    const { deletedAt: _deletedAt, ...restored } = entry
+    saveLibrary([...library.value, restored])
+    library.value = loadLibrary()
+    trash.value = loadLibrary(true).filter(entry => entry.deletedAt)
+  }
+
+  async function purge(id: string): Promise<void> {
+    if (!trash.value.some(entry => entry.id === id)) return
+    await new Promise<void>((resolve, reject) => {
+      const request = indexedDB.deleteDatabase('knowledge-graph:' + id)
+      request.onsuccess = () => resolve()
+      request.onerror = () => reject(request.error ?? new Error('彻底删除失败'))
+      request.onblocked = () => { storageIssue.value = '请关闭仍占用此图谱的其他窗口' }
+    })
+    localStorage.setItem(libraryKey, JSON.stringify(loadLibrary(true).filter(entry => entry.id !== id)))
+    trash.value = loadLibrary(true).filter(entry => entry.deletedAt)
+    storageIssue.value = ''
   }
 
   /** Rebuild only the lightweight index; persisted graph databases remain untouched. */
@@ -181,6 +209,7 @@ export function useWorkspace() {
     for (const database of await indexedDB.databases()) {
       if (!database.name?.startsWith('knowledge-graph:')) continue
       const id = database.name.slice('knowledge-graph:'.length)
+      if (trash.value.some(entry => entry.id === id)) continue
       const recovered = await readGraph(id)
       entries.push({ id, title: recovered.title, openedAt: Date.now() })
     }
@@ -200,15 +229,20 @@ export function useWorkspace() {
     else await start()
   }
 
-  async function backup(): Promise<string> {
-    const graphs = []
-    for (const entry of library.value) graphs.push(await readGraph(entry.id))
-    if (!graphs.length) throw new Error('没有可备份的图谱；索引损坏时请先修复索引')
-    return JSON.stringify({ format: 'zhizhi-workspace', version: 1, graphs }, null, 2)
+  /** Serialize one graph at a time; Blob parts avoid a second workspace-sized JSON string. */
+  async function backup(): Promise<Blob> {
+    const entries = [...library.value]
+    if (!entries.length) throw new Error('没有可备份的图谱')
+    const parts: BlobPart[] = ['{"format":"zhizhi-workspace","version":1,"graphs":[']
+    for (const [index, entry] of entries.entries()) {
+      parts.push(new Blob([(index ? ',' : '') + JSON.stringify(await readGraph(entry.id))]))
+    }
+    parts.push(']}')
+    return new Blob(parts, { type: 'application/json' })
   }
 
-  async function restore(text: string): Promise<void> {
-    const graphs = restoreCopies(readBackup(text))
+  async function restore(input: string | Graph[]): Promise<void> {
+    const graphs = restoreCopies(typeof input === 'string' ? readBackup(input) : input)
     for (const source of graphs) {
       await create(source.title, source)
       await active.value?.flush()
@@ -217,9 +251,11 @@ export function useWorkspace() {
 
   onUnmounted(() => {
     window.removeEventListener('beforeunload', beforeUnload)
+    window.removeEventListener('storage', syncLibrary)
+    changes?.close()
     clearInterval(snapshotTimer)
     generation++
     active.value?.destroy()
   })
-  return { active, graph, library, versions, loading, saveState, storageIssue, start, open, create, readGraph, reorderLibrary, remove, repair, retry, backup, restore }
+  return { trash, recover, purge, active, graph, library, versions, loading, saveState, storageIssue, start, open, create, readGraph, reorderLibrary, remove, repair, retry, backup, restore }
 }

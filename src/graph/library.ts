@@ -5,22 +5,25 @@ export interface LibraryEntry {
   id: string
   title: string
   openedAt: number
+  deletedAt?: number
 }
 
-const key = 'knowledge-graph:library:v1'
+export const libraryKey = 'knowledge-graph:library:v1'
 
 /** Keep a small index in localStorage. Graph contents live in IndexedDB. */
-export function loadLibrary(): LibraryEntry[] {
-  const data: unknown = JSON.parse(localStorage.getItem(key) ?? '[]')
+export function loadLibrary(includeDeleted = false): LibraryEntry[] {
+  const data: unknown = JSON.parse(localStorage.getItem(libraryKey) ?? '[]')
   if (!Array.isArray(data) || data.some((entry) => !entry || typeof entry.id !== 'string' ||
     !entry.id || typeof entry.title !== 'string' || !Number.isFinite(entry.openedAt))) {
     throw new Error('图谱索引损坏，请修复索引')
   }
-  return data
+  return includeDeleted ? data : data.filter(entry => !entry.deletedAt)
 }
 
 export function saveLibrary(entries: LibraryEntry[]): void {
-  localStorage.setItem(key, JSON.stringify(entries))
+  let deleted: LibraryEntry[] = []
+  try { deleted = loadLibrary(true).filter(entry => entry.deletedAt && !entries.some(candidate => candidate.id === entry.id)) } catch { /* Repair may replace a corrupt index. */ }
+  localStorage.setItem(libraryKey, JSON.stringify([...entries, ...deleted]))
 }
 
 export function seedExample(graph: Graph): void {

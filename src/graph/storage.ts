@@ -4,6 +4,7 @@ export type SaveState = 'saving' | 'saved' | 'error'
 
 /** Keep the existing y-indexeddb schema, but acknowledge transaction commits and failures. */
 export class DocumentStorage {
+  private channel?: BroadcastChannel
   private db?: IDBDatabase
   private pending: Uint8Array[] = []
   private running?: Promise<void>
@@ -43,12 +44,22 @@ export class DocumentStorage {
         } catch (error) { reject(error) }
       }
     })
+    // Exchange state vectors to close the gap between reading IndexedDB and subscribing.
+    if (typeof BroadcastChannel !== 'undefined') {
+      this.channel = new BroadcastChannel(name)
+      this.channel.onmessage = ({ data }) => {
+        if (data.vector instanceof Uint8Array) this.channel?.postMessage({ update: Y.encodeStateAsUpdate(this.doc, data.vector) })
+        else if (data.update instanceof Uint8Array) Y.applyUpdate(this.doc, data.update, this.channel)
+      }
+    }
     this.doc.on('update', this.update)
+    this.channel?.postMessage({ vector: Y.encodeStateVector(this.doc) })
     this.changed('saved')
   }
 
   private update = (update: Uint8Array, origin: unknown): void => {
     if (origin === this) return
+    if (origin !== this.channel) this.channel?.postMessage({ update })
     this.pending.push(update)
     void this.flush().catch(() => { /* Failed updates stay queued for an explicit retry. */ })
   }
@@ -90,6 +101,7 @@ export class DocumentStorage {
   close(): void {
     this.closed = true
     this.doc.off('update', this.update)
+    this.channel?.close()
     this.db?.close()
   }
 }

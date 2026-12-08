@@ -11,6 +11,8 @@ import type { Item } from '../graph/model.ts'
 import type { Graph } from '../graph/model.ts'
 import NodeStatus from './NodeStatus.vue'
 import CanvasOverview from './CanvasOverview.vue'
+import GraphOverview from './GraphOverview.vue'
+import { savedViewport, saveView } from '../graph/viewState.ts'
 import { viewportElements } from '../graph/viewport.ts'
 import { selectionRoots } from '../graph/knowledge.ts'
 import { subtreeIds } from '../graph/model.ts'
@@ -45,6 +47,17 @@ const emit = defineEmits<{
 }>()
 
 const flow = setupVueFlow()
+const initialViewport = savedViewport(props.graph.id)
+// Persist settled movement rather than serializing on every animation frame.
+let viewportTimer: ReturnType<typeof setTimeout> | undefined
+watch(flow.viewport, viewport => {
+  clearTimeout(viewportTimer)
+  viewportTimer = setTimeout(() => saveView(props.graph.id, { viewport: { ...viewport } }), 200)
+}, { deep: true })
+onUnmounted(() => {
+  clearTimeout(viewportTimer)
+  saveView(props.graph.id, { viewport: { ...flow.viewport.value } })
+})
 const canvas = ref<HTMLElement>()
 const nodes = shallowRef<Card[]>([])
 const edgeMembers = shallowRef(new Set<string>())
@@ -124,7 +137,19 @@ onMounted(() => {
   if (canvas.value) resizeObserver.observe(canvas.value)
 })
 onUnmounted(() => resizeObserver?.disconnect())
+// Overview preserves pan/zoom in Vue Flow while replacing its expensive node DOM.
+const overview = computed(() => flow.viewport.value.zoom < 0.16 && !editing.value && !dragging.value)
+const fitZoom = computed(() => {
+  const bounds = getNodesBounds(nodes.value)
+  return Math.max(0.00001, Math.min(1, Math.max(1, canvasSize.value.width - 96) / Math.max(1, bounds.width), Math.max(1, canvasSize.value.height - 96) / Math.max(1, bounds.height)))
+})
+const minZoom = computed(() => Math.min(0.01, fitZoom.value, initialViewport.zoom))
+const zoomLabel = computed(() => {
+  const percent = flow.viewport.value.zoom * 100
+  return percent < 1 ? Number(percent.toPrecision(2)) : Math.round(percent)
+})
 const rendered = computed(() => {
+  if (overview.value) return { nodes: [], edges: [] }
   if (nodes.value.length <= 1000) return { nodes: nodes.value, edges: edges.value }
   const { x, y, zoom } = flow.viewport.value
   const margin = 240
@@ -142,7 +167,8 @@ const rendered = computed(() => {
   return result
 })
 function fitCanvas(): void {
-  void flow.fitBounds(getNodesBounds(nodes.value), { duration: motionDuration(200) })
+  const bounds = getNodesBounds(nodes.value)
+  centerAt({ x: bounds.x + bounds.width / 2, y: bounds.y + bounds.height / 2 }, fitZoom.value, 200)
 }
 
 function setLayout(next: Card[], animate = true): void {
@@ -478,17 +504,38 @@ async function toggleFold(id: string): Promise<void> {
   }
 }
 
+// Hit testing stays in screen pixels so even tiny overview markers can be opened.
+function openOverview(event: MouseEvent): void {
+  if (!overview.value || !(event.target as Element).closest('.vue-flow') || !canvas.value) return
+  event.preventDefault()
+  event.stopPropagation()
+  const bounds = canvas.value.getBoundingClientRect()
+  const px = event.clientX - bounds.left, py = event.clientY - bounds.top
+  const { x, y, zoom } = flow.viewport.value
+  let nearest: Card | undefined
+  let distance = 24
+  for (const node of nodes.value) {
+    const left = node.position.x * zoom + x, top = node.position.y * zoom + y
+    const dx = Math.max(left - px, 0, px - left - Math.max(3, (node.width ?? 160) * zoom))
+    const dy = Math.max(top - py, 0, py - top - Math.max(2, (node.height ?? 40) * zoom))
+    const current = Math.hypot(dx, dy)
+    if (current < distance) { nearest = node; distance = current }
+  }
+  if (nearest) { emit('select', nearest.id); centerOn(nearest.id) }
+  else centerAt({ x: (px - x) / zoom, y: (py - y) / zoom }, 1, 180)
+}
+
 defineExpose({ centerOn, editTitle, toggleFold })
 </script>
 
 <template>
-  <div ref="canvas" :class="{ 'large-graph': nodes.length > 1000, 'branch-dragging': dragging !== null }" class="canvas-stage" @pointerdown.capture="startMarquee" :style="{ backgroundColor: preferences.color, backgroundImage: preferences.image ? `url(${preferences.image})` : undefined }" aria-label="图谱画布">
+  <div ref="canvas" :class="{ 'compact-nodes': flow.viewport.value.zoom < 0.45, 'large-graph': nodes.length > 1000, 'branch-dragging': dragging !== null }" class="canvas-stage" @pointerdown.capture="startMarquee" @dblclick.capture="openOverview" :style="{ backgroundColor: preferences.color, backgroundImage: preferences.image ? `url(${preferences.image})` : undefined }" aria-label="图谱画布">
     <div v-if="marquee" class="selection-marquee" :style="marqueeStyle" />
     <VueFlow
-      :nodes="rendered.nodes" :edges="rendered.edges" :min-zoom="0.16" :max-zoom="2.5"
+      :nodes="rendered.nodes" :edges="rendered.edges" :min-zoom="minZoom" :max-zoom="2.5"
       :node-drag-threshold="4" :nodes-connectable="false" :delete-key-code="null"
       :only-render-visible-elements="true" :selection-key-code="null"
-      :default-viewport="{ x: 88, y: 82, zoom: 0.83 }"
+      :default-viewport="initialViewport"
       @node-click="selectNode"
       @node-context-menu="contextNode"
       @nodes-change="applyNodeChanges"
@@ -546,6 +593,8 @@ defineExpose({ centerOn, editTitle, toggleFold })
       </template>
 
     </VueFlow>
+    <GraphOverview v-if="overview" :nodes="nodes" :edges="edges" :viewport="flow.viewport.value" :size="canvasSize" :selection="selection" :highlighted="highlighted" />
+    <div v-if="overview" class="overview-hint" role="status">全局概览 · 双击节点放大，滚轮缩放</div>
     <CanvasOverview v-if="minimap" :nodes="nodes" :viewport="flow.viewport.value" :size="canvasSize" @navigate="point => centerAt(point, flow.viewport.value.zoom, 180)" />
     <div v-if="dragging && drop && drop.kind !== 'free'" class="drop-feedback" role="status">
       {{ dropMessages[drop.kind] }}
@@ -555,11 +604,20 @@ defineExpose({ centerOn, editTitle, toggleFold })
     <div class="canvas-controls" aria-label="缩放和导航">
       <button type="button" title="缩小" aria-label="缩小" @click="flow.zoomOut({ duration: motionDuration(120) })"><Minus :size="16" /></button>
       <!-- Recovery controls keep navigation available when cards leave the viewport. -->
-      <button type="button" title="恢复 100% 缩放" aria-label="恢复 100% 缩放" @click="flow.zoomTo(1, { duration: motionDuration(120) })">{{ Math.round(flow.viewport.value.zoom * 100) }}%</button>
+      <button type="button" title="恢复 100% 缩放" aria-label="恢复 100% 缩放" @click="flow.zoomTo(1, { duration: motionDuration(120) })">{{ zoomLabel }}%</button>
       <button type="button" title="放大" aria-label="放大" @click="flow.zoomIn({ duration: motionDuration(120) })"><Plus :size="16" /></button>
-      <button type="button" title="适合画布" aria-label="适合画布" @click="fitCanvas"><LocateFixed :size="16" /></button>
+      <button type="button" title="查看全图（当前展开内容）" aria-label="查看全图" @click="fitCanvas"><LocateFixed :size="16" /></button>
       <button type="button" :title="selected ? '定位选中节点' : '定位根节点'" :aria-label="selected ? '定位选中节点' : '定位根节点'" :disabled="!locateTarget" @click="locateTarget && centerOn(locateTarget)">定位</button>
       <button type="button" title="小地图" aria-label="小地图" :aria-pressed="minimap" @click="minimap = !minimap">▤</button>
     </div>
   </div>
 </template>
+
+<style scoped>
+/* Medium zoom retains titles and geometry, hiding controls that are too small to use. */
+.compact-nodes :deep(.node-symbol), .compact-nodes :deep(.node-mark),
+.compact-nodes :deep(.task-check), .compact-nodes :deep(.status-emblem), .compact-nodes :deep(.fold-button) { display: none; }
+.compact-nodes :deep(.map-card) { box-shadow: none; }
+.canvas-controls button[aria-label="恢复 100% 缩放"] { width: auto; min-width: 54px; padding: 0 6px; font-variant-numeric: tabular-nums; }
+.overview-hint { position: absolute; bottom: 66px; left: 50%; transform: translateX(-50%); padding: 7px 14px; border: 1px solid #dcd7ea; border-radius: 20px; background: #fffffff0; color: #665b80; font-size: 12px; pointer-events: none; white-space: nowrap; }
+</style>
