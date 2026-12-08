@@ -1,4 +1,17 @@
-import type { Graph } from './model.ts'
+import type { Graph, Item, Placement } from './model.ts'
+
+/** Search retains content and ancestry only, excluding layout, appearance and relations. */
+export interface SearchGraph {
+  id: string
+  title: string
+  items: Record<string, Pick<Item, 'title' | 'note' | 'tags' | 'link'>>
+  nodes: Record<string, Pick<Placement, 'id' | 'itemId' | 'parentId'>>
+}
+export function indexGraph(graph: Graph): SearchGraph {
+  return { id: graph.id, title: graph.title,
+    items: Object.fromEntries(Object.entries(graph.items).map(([id, item]) => [id, { title: item.title, note: item.note, tags: [...item.tags], link: item.link && { ...item.link } }])),
+    nodes: Object.fromEntries(Object.entries(graph.nodes).map(([id, node]) => [id, { id, itemId: node.itemId, parentId: node.parentId }])) }
+}
 
 export interface KnowledgeResult {
   graphId: string
@@ -12,7 +25,7 @@ export interface KnowledgeResult {
 }
 
 /** Preserve placement paths because shared content can appear in several branches. */
-export function nodeResult(graph: Graph, id: string): KnowledgeResult {
+export function nodeResult(graph: SearchGraph, id: string): KnowledgeResult {
   const node = graph.nodes[id]
   const item = graph.items[node.itemId]
   const ancestors: string[] = []
@@ -27,12 +40,12 @@ export function nodeResult(graph: Graph, id: string): KnowledgeResult {
     path: ancestors.join(' / '), note: item.note, tags: item.tags }
 }
 
-export function searchKnowledge(graphs: Graph[], query: string): KnowledgeResult[] {
+export function searchKnowledge(graphs: SearchGraph[], query: string): KnowledgeResult[] {
   return searchKnowledgePage(graphs, query, Infinity).results
 }
 
 /** Count all matches, but build ancestor paths only for results the UI can display. */
-export function searchKnowledgePage(graphs: Graph[], query: string, limit = 100): { results: KnowledgeResult[]; total: number } {
+export function searchKnowledgePage(graphs: SearchGraph[], query: string, limit = 100): { results: KnowledgeResult[]; total: number } {
   const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
   const results: KnowledgeResult[] = []
   let total = 0
@@ -55,7 +68,7 @@ export function searchKnowledgePage(graphs: Graph[], query: string, limit = 100)
 }
 
 /** Explicit incoming links and same-document aliases are distinct reference types. */
-export function incomingLinks(graphs: Graph[], target: Graph, id: string): KnowledgeResult[] {
+export function incomingLinks(graphs: SearchGraph[], target: Graph, id: string): KnowledgeResult[] {
   const itemId = target.nodes[id]?.itemId
   if (!itemId) return []
   return graphs.flatMap(graph => Object.values(graph.nodes).flatMap(node => {

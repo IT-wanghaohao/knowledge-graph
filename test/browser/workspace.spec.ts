@@ -92,6 +92,9 @@ test('workspace backup restores graphs as copies and graph switching retains edi
   const file = await download
   const buffer = await readFile((await file.path())!)
   await page.getByLabel('恢复工作区备份').setInputFiles({ name: 'backup.json', mimeType: 'application/json', buffer })
+  await expect(page.getByText('恢复预览 · 1 张图谱')).toBeVisible()
+  await expect(page.locator('.library-open')).toHaveCount(1)
+  await page.getByRole('button', { name: '确认恢复为副本', exact: true }).click()
   await expect(page.getByText('工作区已恢复为副本，原有图谱保留')).toBeVisible()
   await page.getByRole('button', { name: '关闭', exact: true }).click()
   await expect(page.getByRole('dialog')).toBeHidden()

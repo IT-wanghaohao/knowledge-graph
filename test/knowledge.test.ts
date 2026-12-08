@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createGraph } from '../src/graph/model.ts'
 import { addNode } from '../src/graph/edit.ts'
-import { incomingLinks, searchKnowledge, searchKnowledgePage, selectionRoots } from '../src/graph/knowledge.ts'
+import { indexGraph, incomingLinks, searchKnowledge, searchKnowledgePage, selectionRoots } from '../src/graph/knowledge.ts'
 
 // Search must include notes/tags while preserving each placement's navigation path.
 test('search finds content across graphs and returns hierarchy paths', () => {
@@ -49,4 +49,19 @@ test('group movement skips selected descendants and stale IDs', () => {
   const graph = createGraph('图谱')
   const parent = addNode(graph, '父'), child = addNode(graph, '子', parent), other = addNode(graph, '其他')
   assert.deepEqual(selectionRoots(graph, new Set([child, other, parent, 'missing'])), [other, parent])
+})
+
+// Lightweight entries must preserve search and references while dropping rendering data.
+test('search index preserves results without retaining full graph records', () => {
+  const graph = createGraph('索引')
+  const root = addNode(graph, '根'), child = addNode(graph, '目标', root)
+  graph.nodes[child].position = { x: 200, y: 400 }
+  graph.items[graph.nodes[child].itemId].background = '#ffffff'
+  const indexed = indexGraph(graph)
+  assert.deepEqual(searchKnowledge([indexed], '目标'), searchKnowledge([graph], '目标'))
+  assert.equal('edges' in indexed, false)
+  assert.equal('position' in indexed.nodes[child], false)
+  assert.equal('background' in indexed.items[graph.nodes[child].itemId], false)
+  graph.items[graph.nodes[child].itemId].tags.push('新标签')
+  assert.deepEqual(indexed.items[graph.nodes[child].itemId].tags, [])
 })

@@ -13,7 +13,7 @@ const {
   scope, relationId, linkGraph, linkNode, linkOptions, versionId, restoreId,
   aiPreview, model, busy, issue, selectedVersion, outlineOf, closePanel,
   panelTitles, importFile, copyOutline, submit, saveCurrentVersion,
-  restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget,
+  restoring, backingUp, backupWorkspace, restoreWorkspace, deleteTarget, restoreSummary, confirmRestore, trashAction,
 } = toRefs(reactive(props.editor))
 </script>
 <template>
@@ -51,10 +51,11 @@ const {
         </template>
         <SettingsPanel v-if="panel === 'help'" :preferences="preferences" />
         <WorkspaceBackup v-if="panel === 'workspace'" :count="library.length" :restoring="restoring" :backing-up="backingUp"
-          @backup="backupWorkspace" @restore="restoreWorkspace" />
+          :busy="busy" :trash="props.editor.workspace.trash.value" :preview="restoreSummary"
+          @backup="backupWorkspace" @restore="restoreWorkspace" @confirm="confirmRestore" @cancel="props.editor.restorePreview.value = []" @recover="trashAction($event)" @purge="trashAction($event, true)" />
         <template v-if="panel === 'deleteGraph' && deleteTarget">
           <p>确定删除「<strong>{{ deleteTarget.title }}</strong>」吗？</p>
-          <p>该图谱的全部节点和历史版本将从本机删除，无法撤销。其他图谱指向它的链接将无法打开；需要保留时，请先备份工作区。</p>
+          <p>图谱将移入回收站，节点和历史版本会保留。可在右上角「工作区备份与恢复」中恢复；恢复后原有链接重新可用。</p>
           <p v-if="library.length === 1">删除最后一张图谱后，会新建一张空白图谱。</p>
           <p v-if="busy" role="status">正在删除，请稍候…</p>
         </template>
