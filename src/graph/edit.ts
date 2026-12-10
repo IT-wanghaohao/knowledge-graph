@@ -106,8 +106,30 @@ function translatePins(nodes: Placement[], from: Point, to: Point): void {
 
 /** Translate existing pins so a free drop carries the whole branch in one edit. */
 export function moveBranchPosition(graph: Graph, id: string, from: Point, to: Point): void {
-  translatePins(pinnedDescendants(graph, id), from, to)
-  graph.nodes[id].position = { ...to }
+  const node = graph.nodes[id]
+  const parent = node.parentId && graph.nodes[node.parentId]
+  const destination = { ...to }
+  if (parent && graph.direction !== 'down') {
+    const layout = new Map(layoutGraph(graph, new Set()).map(entry => [entry.id, entry]))
+    const anchor = layout.get(parent.id)!
+    const current = layout.get(id)!
+    let side = current.direction
+    // Only first-level branches choose a side; descendants inherit their branch direction.
+    if (graph.direction === 'both' && parent.parentId === null) {
+      side = to.x + current.width / 2 < anchor.position.x + anchor.width / 2 ? 'left' : 'right'
+      node.side = side
+      if (side !== current.direction) {
+        // Old manual pins must not leave descendants behind on the opposite side.
+        for (const child of subtreeIds(graph, id)) delete graph.nodes[child].position
+      }
+    }
+    // Fixed horizontal layouts keep children outside their parent's edge.
+    destination.x = side === 'left'
+      ? Math.min(to.x, anchor.position.x - current.width - 24)
+      : Math.max(to.x, anchor.position.x + anchor.width + 24)
+  }
+  translatePins(pinnedDescendants(graph, id), from, destination)
+  node.position = destination
 }
 
 /** Reset manual placement across the whole document, including hidden nodes. */
