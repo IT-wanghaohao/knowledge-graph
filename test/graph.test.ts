@@ -283,3 +283,25 @@ test('pasting plain text uses indentation to create nested nodes', () => {
   assert.equal(graph.nodes[pasted].parentId, target)
   assert.equal(childrenOf(graph, pasted).length, 1)
 })
+
+// Cross-root drops change only bidirectional branches; one-sided layouts stay constrained.
+test('dragging branches respects layout sides and flips descendants', () => {
+  for (const direction of ['both', 'left', 'right'] as const) {
+    const graph = createGraph('拖拽方向')
+    graph.direction = direction
+    const root = addNode(graph, '根')
+    const branch = addNode(graph, '分支', root)
+    const child = addNode(graph, '后代', branch)
+    const before = new Map(layoutGraph(graph, new Set()).map(node => [node.id, node]))
+    const from = before.get(branch)!.position
+    moveBranchPosition(graph, branch, from, { x: -1000, y: from.y })
+    let after = new Map(layoutGraph(graph, new Set()).map(node => [node.id, node]))
+    assert.equal(after.get(branch)!.direction, direction === 'right' ? 'right' : 'left')
+    assert.equal(after.get(child)!.direction, after.get(branch)!.direction)
+    if (direction === 'right') assert.ok(after.get(branch)!.position.x > after.get(root)!.position.x)
+    moveBranchPosition(graph, branch, after.get(branch)!.position, { x: 1000, y: from.y })
+    after = new Map(layoutGraph(graph, new Set()).map(node => [node.id, node]))
+    assert.equal(after.get(branch)!.direction, direction === 'left' ? 'left' : 'right')
+    if (direction === 'left') assert.ok(after.get(branch)!.position.x < after.get(root)!.position.x)
+  }
+})
